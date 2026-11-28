@@ -47,6 +47,21 @@ class TestFormatPrintPayload:
         assert payload["events"] == [{"type": "done", "content": "x"}]
         json.dumps(payload)  # fully JSON-serializable
 
+    def test_columns_and_rows_included(self):
+        """脚本要结果数据本体,而不是解析展示裁剪过的 Markdown 表格。"""
+        summary = {
+            **SUMMARY,
+            "columns": ["region", "avg_loan"],
+            "rows": [["North", 1234.5], ["South", 987.0]],
+        }
+        payload = format_print_payload(summary, [])
+        assert payload["columns"] == ["region", "avg_loan"]
+        assert payload["rows"] == [["North", 1234.5], ["South", 987.0]]
+        # 缺席(非查询轮)→ 空列表,与 kb_hits 同一纪律。
+        assert format_print_payload(SUMMARY, [])["columns"] == []
+        assert format_print_payload(SUMMARY, [])["rows"] == []
+        json.dumps(payload)
+
     def test_error_field_included(self):
         summary = {**SUMMARY, "error": "boom"}
         payload = format_print_payload(summary, [])

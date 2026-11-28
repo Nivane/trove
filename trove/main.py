@@ -640,6 +640,11 @@ def format_print_payload(summary: dict[str, Any], events: list[dict[str, Any]]) 
         "response": summary.get("final_response", ""),
         "sql": summary.get("sql", ""),
         "row_count": summary.get("row_count", -1),
+        # 结果数据本体(与 SSE done / 历史回放同一份 summary 字段,受查询结果
+        # 上限约束)。``response`` 里的表格是展示裁剪版(display_rows),脚本要
+        # 消费完整结果只能从这里取 —— 否则得解析 Markdown。
+        "columns": summary.get("columns", []),
+        "rows": summary.get("rows", []),
         "verdict": summary.get("verdict", ""),
         "error": summary.get("error", ""),
         "error_info": summary.get("error_info"),
