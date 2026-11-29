@@ -119,6 +119,13 @@ flowchart LR
       <code>rows</code>，不要解析 Markdown 表格。
     </p>
 
+    <p>
+      成本与延迟同样原样带出：<code>total_elapsed_ms</code> /
+      <code>token_usage</code> / <code>cached</code>，字段名与运行账本一致。
+      <strong>没测到时是 <code>null</code>，不是 <code>0</code></strong>——「测到且为零」
+      与「没测」在记账上是两件事，脚本不要给 <code>null</code> 补零。
+    </p>
+
     <div class="table-wrap">
       <table>
         <thead>
