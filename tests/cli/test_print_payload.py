@@ -41,6 +41,26 @@ class TestFormatPrintPayload:
         summary = {k: v for k, v in SUMMARY.items() if k != "run_id"}
         assert format_print_payload(summary, [])["run_id"] == ""
 
+    def test_cost_fields_passed_through(self):
+        """成本/延迟是同一次运行的事实,脚本记账要用。"""
+        summary = {
+            **SUMMARY,
+            "total_elapsed_ms": 1234,
+            "token_usage": {"prompt": 10, "completion": 5, "total": 15},
+            "cached": True,
+        }
+        payload = format_print_payload(summary, [])
+        assert payload["total_elapsed_ms"] == 1234
+        assert payload["token_usage"] == {"prompt": 10, "completion": 5, "total": 15}
+        assert payload["cached"] is True
+
+    def test_cost_fields_absent_stay_none(self):
+        """没测到 ≠ 0:缺席原样是 None,不往记账里塞假零。"""
+        payload = format_print_payload(SUMMARY, [])
+        assert payload["total_elapsed_ms"] is None
+        assert payload["token_usage"] is None
+        assert payload["cached"] is None
+
     def test_events_are_serializable_and_drop_summary(self):
         events = [{"type": "done", "content": "x", "summary": SUMMARY}]
         payload = format_print_payload(SUMMARY, events)
