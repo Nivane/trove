@@ -126,6 +126,14 @@ flowchart LR
       与「没测」在记账上是两件事，脚本不要给 <code>null</code> 补零。
     </p>
 
+    <p>
+      答案来源与置信度也随载荷出口：<code>answer_source</code>、
+      <code>sql_confidence</code>、<code>confidence</code>，与前端展示同一份
+      summary 字段。<code>confidence</code> 的 <code>0.0</code> 表示<strong>没有可披露的
+      答案</strong>（元数据/反问/错误路径），不是「置信度为零」；缺席
+      （<code>null</code>）只来自旧记录。
+    </p>
+
     <div class="table-wrap">
       <table>
         <thead>

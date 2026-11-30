@@ -657,6 +657,13 @@ def format_print_payload(summary: dict[str, Any], events: list[dict[str, Any]]) 
         "insights": summary.get("insights", []),
         "conclusion": summary.get("conclusion", ""),
         "hitl_status": summary.get("hitl_status", ""),
+        # 答案来源档位与答案级置信度(设计 §7.3):前端已用这三键做视觉区分,
+        # CLI 出口不能少 —— 否则脚本只能从 kb_hits / semantics 反推答案怎么来的。
+        # ``confidence`` / ``sql_confidence`` 的 0.0 是"没有可披露的答案"
+        # (三元态),不是"置信度为零";缺席(旧 summary)保持 None,不补零。
+        "answer_source": summary.get("answer_source", ""),
+        "sql_confidence": summary.get("sql_confidence"),
+        "confidence": summary.get("confidence"),
         # 成本与延迟:与 run ledger 同一事实源,字段名照抄 summary。
         # 缺席(None)= 该次运行没测到 —— 不按 0 兜底(0 是"测到且为零")。
         "total_elapsed_ms": summary.get("total_elapsed_ms"),

@@ -41,6 +41,26 @@ class TestFormatPrintPayload:
         summary = {k: v for k, v in SUMMARY.items() if k != "run_id"}
         assert format_print_payload(summary, [])["run_id"] == ""
 
+    def test_answer_metadata_passed_through(self):
+        """答案来源/置信度是答案的一部分:脚本不该从 kb_hits 反推。"""
+        summary = {
+            **SUMMARY,
+            "answer_source": "kb_exact",
+            "sql_confidence": 0.82,
+            "confidence": 0.74,
+        }
+        payload = format_print_payload(summary, [])
+        assert payload["answer_source"] == "kb_exact"
+        assert payload["sql_confidence"] == 0.82
+        assert payload["confidence"] == 0.74
+
+    def test_answer_metadata_absent_stays_honest(self):
+        """旧 summary:来源空串、置信度 None —— 不按 0 兜底。"""
+        payload = format_print_payload(SUMMARY, [])
+        assert payload["answer_source"] == ""
+        assert payload["sql_confidence"] is None
+        assert payload["confidence"] is None
+
     def test_cost_fields_passed_through(self):
         """成本/延迟是同一次运行的事实,脚本记账要用。"""
         summary = {
