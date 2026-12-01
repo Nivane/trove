@@ -228,6 +228,15 @@ if _HAVE_CLIENT:
         registry=_REGISTRY,
     )
     BUILD_INFO.labels(version=__version__).set(1)
+    # 进程起始时刻用 Prometheus 标准名(配合 build_info 回答「这一版跑了多久 /
+    # 最近何时重启」)。值在模块导入时落一次 —— 单进程 serve 下就是进程起点;
+    # 自定义 registry 不会与标准 process collector 撞名。
+    PROCESS_START_TIME = Gauge(
+        "process_start_time_seconds",
+        "Start time of the process since unix epoch in seconds.",
+        registry=_REGISTRY,
+    )
+    PROCESS_START_TIME.set(time.time())
 
 
 def _short_model(model: str) -> str:

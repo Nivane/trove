@@ -203,6 +203,8 @@ class TestMetrics:
         assert 'path="/v1/health"' in resp.text
         # build_info 惯例：值恒 1，版本在标签里（滚动升级时按 version 分组）。
         assert f'trove_build_info{{version="{__version__}"}}' in resp.text
+        # 标准名进程起始时刻：配合 build_info 回答「这一版跑了多久」。
+        assert "process_start_time_seconds" in resp.text
 
     async def test_middleware_counts_requests(self, anon_client):
         await anon_client.get("/v1/health")
