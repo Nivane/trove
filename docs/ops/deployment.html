@@ -217,6 +217,7 @@ docker compose down              <span class="cmt"># 停止并移除容器（保
           <tr><td><code>trove_authz_deny_total</code> / <code>trove_authz_table_warn_total</code></td><td>越权拒绝与越表告警；异常升高说明有人在探边界</td></tr>
           <tr><td><code>trove_masking_applied_total</code></td><td>脱敏实际发生的次数</td></tr>
           <tr><td><code>trove_build_info</code></td><td>进程版本（值恒 1，版本在 <code>version</code> 标签里）——滚动升级时看还有几个旧副本</td></tr>
+          <tr><td><code>process_start_time_seconds</code></td><td>进程起始时刻（Prometheus 标准名）——配合版本标签看这一版跑了多久、最近何时重启</td></tr>
         </tbody>
       </table>
     </div>
