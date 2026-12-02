@@ -53,12 +53,20 @@ MAX_COMPACT_ROUNDS = 4        # messages 全文保留的最近往返轮数
 COMPACT_PREFIX = "[compacted]"  # 摘要行前缀(编号单调递增的锚点)
 
 
-def _truncate_observation(obs: str, limit: int = MAX_OBSERVATION_CHARS) -> str:
+def _truncate_observation(
+    obs: str,
+    limit: int = MAX_OBSERVATION_CHARS,
+    tool_call_id: str = "",
+) -> str:
     """超长工具观测截断:头尾各留一段 + 截断标记(注入版;tracing 用全文)。
 
     决定性信息常在尾部(SQL 报错、规则违例、行数),列名与首行在头部——
     只留头会把最能用于下一轮修正的那段截掉。完整观测仍在 ``tool_history``
     与 run record 的 tool 事件里,这里只决定模型看到哪一段。
+
+    标记带上 ``tool_call_id``(长度封顶 64,不让模型给的 id 反过来撑大
+    上下文)——它是回读全文的句柄:``tool_history`` 条目按同一 id 可寻址,
+    后续的只读回读工具靠它取到被截掉的中段。没有 id 时标记逐字节不变。
     """
     obs = obs or ""
     if len(obs) <= limit:
@@ -66,7 +74,11 @@ def _truncate_observation(obs: str, limit: int = MAX_OBSERVATION_CHARS) -> str:
     head = limit * 5 // 8
     tail = limit - head
     dropped = len(obs) - limit
-    return f"{obs[:head]}\n…[truncated {dropped} chars]…\n{obs[-tail:]}"
+    ref = ""
+    cid = str(tool_call_id or "").strip()[:64]
+    if cid:
+        ref = f"; tool_call_id={cid}"
+    return f"{obs[:head]}\n…[truncated {dropped} chars{ref}]…\n{obs[-tail:]}"
 
 
 def observation_text(value: Any) -> str:
@@ -149,7 +161,10 @@ def _model_observation(
         logger.warning(
             "tool observation isolation: tool=%s patterns=%s", var, ",".join(hits),
         )
-    return _truncate_observation(observation_text(observation), limit)
+    return _truncate_observation(
+        observation_text(observation), limit,
+        tool_call_id=str(res["tc"].get("id") or ""),
+    )
 
 
 def _round_digest(round_no: int, msgs: list[dict[str, Any]]) -> str:
@@ -876,6 +891,7 @@ async def run_agent_loop(
             tool_history.append({
                 "name": FINISH_TOOL, "arguments": finish_ok["arguments"],
                 "observation": final_content,
+                "tool_call_id": finish_ok["tc"].get("id", ""),
             })
             return _finish_result(round_no, answered=True)
 
@@ -900,6 +916,7 @@ async def run_agent_loop(
                 tool_history.append({
                     "name": "check_result", "arguments": res["arguments"],
                     "observation": res["observation"],
+                    "tool_call_id": res["tc"].get("id", ""),
                 })
                 transcript_parts.append(
                     f"[tool:check_result] {str(res['arguments'])[:150]} -> {res['observation'][:150]}"
@@ -930,6 +947,7 @@ async def run_agent_loop(
             tool_history.append({
                 "name": tc["name"], "arguments": res["arguments"],
                 "observation": observation,
+                "tool_call_id": res["tc"].get("id", ""),
             })
             transcript_parts.append(
                 f"[tool:{tc['name']}] {str(res['arguments'])[:150]} -> {observation[:150]}"

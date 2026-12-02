@@ -110,7 +110,7 @@ class TestToolObservationIsolation:
             probe=probe,
         )
         content = llm.calls[1][-1]["content"]
-        assert "[truncated 1200 chars]" in content
+        assert "[truncated 1200 chars; tool_call_id=c1]" in content
 
     async def test_hit_recorded_in_metrics(self):
         async def probe(arguments: dict) -> str:
