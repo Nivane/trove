@@ -673,6 +673,21 @@ class TestContextWindowGuards:
         assert "[truncated 1210 chars]" in out
         # 注入长度仍受上限约束(截断标记除外)
         assert len(out) < 800 + 60
+        # 无 tool_call_id 时标记逐字节不变(老路径兼容)
+        assert "tool_call_id=" not in out
+
+    def test_truncation_marker_carries_tool_call_id(self):
+        """截断标记带 tool_call_id——回读全文的句柄,长度封顶防 id 反灌上下文。"""
+        obs = "HEAD-" + "x" * 2000 + "-TAIL"
+        out = _truncate_observation(obs, 800, tool_call_id="call_abc")
+        assert "tool_call_id=call_abc" in out
+        assert out.startswith("HEAD-")
+        assert out.endswith("-TAIL")
+        # 超长 id 截到 64 字符,不让模型给的 id 撑大标记
+        long_id = "z" * 200
+        out2 = _truncate_observation(obs, 800, tool_call_id=long_id)
+        assert f"tool_call_id={'z' * 64}" in out2
+        assert "z" * 65 not in out2
 
     async def test_long_tool_observation_truncated_in_messages(self):
         """超长观测在注入 messages 里截断,但 tool_history 保留全文。"""
@@ -687,7 +702,11 @@ class TestContextWindowGuards:
         injected = llm.calls[1][-1]["content"]
         assert len(injected) < 2000
         assert "truncated" in injected
-        assert len(result["tool_history"][0]["observation"]) == 2000  # 全文保留
+        # 标记带 id,且 tool_history 条目可按同一 id 回读全文
+        assert "tool_call_id=c1" in injected
+        entry = result["tool_history"][0]
+        assert len(entry["observation"]) == 2000  # 全文保留
+        assert entry["tool_call_id"] == "c1"
 
     async def test_early_rounds_compacted_to_digests(self):
         """轮次超过上限时最早往返轮压缩为 [compacted] 摘要行。"""
