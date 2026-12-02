@@ -54,11 +54,19 @@ COMPACT_PREFIX = "[compacted]"  # 摘要行前缀(编号单调递增的锚点)
 
 
 def _truncate_observation(obs: str, limit: int = MAX_OBSERVATION_CHARS) -> str:
-    """超长工具观测截断:保留头部 + 截断标记(注入版;tracing 用全文)。"""
+    """超长工具观测截断:头尾各留一段 + 截断标记(注入版;tracing 用全文)。
+
+    决定性信息常在尾部(SQL 报错、规则违例、行数),列名与首行在头部——
+    只留头会把最能用于下一轮修正的那段截掉。完整观测仍在 ``tool_history``
+    与 run record 的 tool 事件里,这里只决定模型看到哪一段。
+    """
     obs = obs or ""
     if len(obs) <= limit:
         return obs
-    return obs[:limit] + f"\n…[truncated {len(obs) - limit} chars]"
+    head = limit * 5 // 8
+    tail = limit - head
+    dropped = len(obs) - limit
+    return f"{obs[:head]}\n…[truncated {dropped} chars]…\n{obs[-tail:]}"
 
 
 def observation_text(value: Any) -> str:

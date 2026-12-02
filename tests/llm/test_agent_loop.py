@@ -10,7 +10,7 @@ import logging
 import time
 
 
-from trove.llm.agent_loop import ToolRegistry, run_agent_loop
+from trove.llm.agent_loop import ToolRegistry, _truncate_observation, run_agent_loop
 
 
 class ScriptedLLM:
@@ -663,6 +663,16 @@ class TestRegistryObservers:
 
 class TestContextWindowGuards:
     """超长观测截断 + 早轮丢弃——只压缩喂回模型的 messages。"""
+
+    def test_truncation_keeps_head_and_tail(self):
+        """长输出的尾部(报错/违例/行数)比中间段更可能被下一轮用到。"""
+        obs = "HEAD-" + "x" * 2000 + "-TAIL"
+        out = _truncate_observation(obs, 800)
+        assert out.startswith("HEAD-")
+        assert out.endswith("-TAIL")
+        assert "[truncated 1210 chars]" in out
+        # 注入长度仍受上限约束(截断标记除外)
+        assert len(out) < 800 + 60
 
     async def test_long_tool_observation_truncated_in_messages(self):
         """超长观测在注入 messages 里截断,但 tool_history 保留全文。"""
