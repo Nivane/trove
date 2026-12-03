@@ -81,6 +81,137 @@ def _truncate_observation(
     return f"{obs[:head]}\n…[truncated {dropped} chars{ref}]…\n{obs[-tail:]}"
 
 
+# ── 只读回读:被截断观测的中段 ─────────────────────────────
+# 截断标记把 ``tool_call_id`` 留给模型,回读工具按它对 ``tool_history``
+# 寻址,分页取回被截掉的中段——只读、不重跑工具。回读结果照常走
+# ``_model_observation`` 收口(隔离/脱敏在那一处,不在这里另开一条路)。
+READ_TOOL_OUTPUT = "read_tool_output"
+READ_DEFAULT_LIMIT = 600
+# 与注入上限联动:limit 超过 MAX_OBSERVATION_CHARS 读了也会被再截断,
+# 预留 160 字符给头/尾框架,保证一次回读的整条观测不被二次截断。
+READ_MAX_LIMIT = MAX_OBSERVATION_CHARS - 160
+
+
+def read_tool_output_def() -> dict[str, Any]:
+    """``read_tool_output(tool_call_id, offset, limit)`` 的工具定义。
+
+    注册方(2c)按需把 handler 与这份 def 一起挂进 ``ToolRegistry``。
+    """
+    return {
+        "type": "function",
+        "function": {
+            "name": READ_TOOL_OUTPUT,
+            "description": (
+                "Read a page of a tool output stored earlier in this run. "
+                "Long tool observations are truncated in your view (head + "
+                "tail) and the truncation marker carries its tool_call_id. "
+                "Use this to recover the omitted middle. Read-only: it does "
+                "not re-run the tool. Example: marker "
+                "'…[truncated 1200 chars; tool_call_id=c1]…' → "
+                "read_tool_output(tool_call_id=\"c1\", offset=0, limit=600)."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "tool_call_id": {
+                        "type": "string",
+                        "description": "The tool_call_id from the truncation marker.",
+                    },
+                    "offset": {
+                        "type": "integer",
+                        "description": "Start character offset (0-based). Default 0.",
+                        "minimum": 0,
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "description": (
+                            f"Max characters to return (clamped to "
+                            f"{READ_MAX_LIMIT}). Default {READ_DEFAULT_LIMIT}."
+                        ),
+                        "minimum": 1,
+                    },
+                },
+                "required": ["tool_call_id"],
+            },
+        },
+    }
+
+
+def _nonneg_int(value: Any) -> int | None:
+    """宽松整数参数:接受 int 或纯数字字符串;其余返回 None(调用方报错)。
+
+    bool 是 int 的子类,``True`` 不当 1 用——模型给错类型要看到参数错误,
+    而不是被静默折算后读到一个它没要求的窗口。
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value >= 0 else None
+    if isinstance(value, str) and value.strip().isdigit():
+        return int(value.strip())
+    return None
+
+
+def read_tool_output(
+    history: list[dict[str, Any]],
+    tool_call_id: Any,
+    offset: Any = 0,
+    limit: Any = READ_DEFAULT_LIMIT,
+) -> str:
+    """从 ``tool_history`` 回读一条观测的字符窗口(纯函数,只读)。
+
+    ``tool_call_id`` 来自截断标记。返回带位置头的窗口文本::
+
+        [read c1 chars 600:1200 of 2000]
+        <该窗口原文>
+        [next offset=1200]
+
+    未读完时尾行给出下一页的 offset(模型做算术不可靠,给现成的)。
+    错误一律 ``[ERR:READ_*]`` 前缀,与工具错误观测同一形状,模型可据此
+    改参数重试;未知 id 会列出已知 id 清单。
+    """
+    cid = str(tool_call_id or "").strip()
+    if not cid:
+        return "[ERR:READ_ARGS] tool_call_id is required"
+    off = _nonneg_int(offset)
+    if off is None:
+        return "[ERR:READ_ARGS] offset must be a non-negative integer"
+    lim = _nonneg_int(limit)
+    if lim is None or lim < 1:
+        return "[ERR:READ_ARGS] limit must be a positive integer"
+    lim = min(lim, READ_MAX_LIMIT)
+
+    entry = next(
+        (e for e in history if str(e.get("tool_call_id") or "") == cid), None,
+    )
+    if entry is None:
+        known: list[str] = []
+        for e in history:
+            kid = str(e.get("tool_call_id") or "")
+            if kid and kid not in known:
+                known.append(kid)
+        listing = ",".join(known[:8]) if known else "(no tool outputs recorded yet)"
+        return (
+            f"[ERR:READ_UNKNOWN] no tool output with tool_call_id={cid!r}; "
+            f"known ids: {listing}"
+        )
+
+    text = str(entry.get("observation") or "")
+    n = len(text)
+    if n == 0:
+        return f"[read {cid} chars 0:0 of 0]\n(empty observation)"
+    if off >= n:
+        return (
+            f"[ERR:READ_RANGE] offset {off} is past the end "
+            f"(length {n}); use offset 0..{n - 1}"
+        )
+    end = min(off + lim, n)
+    out = f"[read {cid} chars {off}:{end} of {n}]\n{text[off:end]}"
+    if end < n:
+        out += f"\n[next offset={end}]"
+    return out
+
+
 def observation_text(value: Any) -> str:
     """工具返回值 → **系统侧文本**:审计 / transcript / 观察者用这一份。
 

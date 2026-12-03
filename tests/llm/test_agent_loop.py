@@ -813,6 +813,117 @@ class TestContextWindowGuards:
         result = await run_agent_loop(llm, "m", "sys", "user", TOOL_DEF, {"echo": ok}, max_rounds=5)
         assert result["first_input_tokens"] == 123
 
+
+class TestReadToolOutput:
+    """P1-② 2a:按 tool_call_id 回读被截断观测的字符窗口(纯函数,不重跑工具)。"""
+
+    HISTORY = [
+        {"name": "probe_query", "arguments": {}, "tool_call_id": "c1",
+         "observation": "HEAD-" + "m" * 1882 + "-TAIL"},
+        {"name": "probe_query", "arguments": {}, "tool_call_id": "c2",
+         "observation": "short"},
+    ]
+
+    def test_default_window_and_next_offset(self):
+        from trove.llm.agent_loop import read_tool_output, READ_DEFAULT_LIMIT
+        out = read_tool_output(self.HISTORY, "c1")
+        assert out.startswith(f"[read c1 chars 0:{READ_DEFAULT_LIMIT} of 1892]")
+        assert out.endswith(f"[next offset={READ_DEFAULT_LIMIT}]")
+        assert out.split("\n", 1)[1].startswith("HEAD-")
+
+    def test_middle_page_recovers_truncated_middle(self):
+        """注入时丢掉的中段可按窗口取回,整条输出不超注入上限。"""
+        from trove.llm.agent_loop import read_tool_output, MAX_OBSERVATION_CHARS
+        out = read_tool_output(self.HISTORY, "c1", offset=500, limit=600)
+        assert out.startswith("[read c1 chars 500:1100 of 1892]")
+        assert "m" * 600 in out
+        assert len(out) <= MAX_OBSERVATION_CHARS
+        # 尾页:不完整时才有 next offset
+        tail = read_tool_output(self.HISTORY, "c1", offset=1800, limit=600)
+        assert tail.startswith("[read c1 chars 1800:1892 of 1892]")
+        assert tail.endswith("-TAIL")
+        assert "[next offset=" not in tail
+
+    def test_limit_clamped_to_injection_cap(self):
+        from trove.llm.agent_loop import (
+            read_tool_output, READ_MAX_LIMIT, MAX_OBSERVATION_CHARS,
+        )
+        out = read_tool_output(self.HISTORY, "c1", offset=0, limit=5000)
+        assert out.startswith(f"[read c1 chars 0:{READ_MAX_LIMIT} of 1892]")
+        assert len(out) <= MAX_OBSERVATION_CHARS
+
+    def test_unknown_id_lists_known_ids(self):
+        from trove.llm.agent_loop import read_tool_output
+        out = read_tool_output(self.HISTORY, "c9")
+        assert out.startswith("[ERR:READ_UNKNOWN]")
+        assert "c1,c2" in out
+
+    def test_arg_validation(self):
+        from trove.llm.agent_loop import read_tool_output
+        assert read_tool_output(self.HISTORY, "") == (
+            "[ERR:READ_ARGS] tool_call_id is required"
+        )
+        # bool 是 int 子类,但不被静默折算
+        for bad in (-1, "abc", True, None):
+            assert "offset must be" in read_tool_output(
+                self.HISTORY, "c1", offset=bad,
+            )
+        for bad in (0, -5, "x"):
+            assert "limit must be" in read_tool_output(
+                self.HISTORY, "c1", limit=bad,
+            )
+
+    def test_offset_past_end_reports_range(self):
+        from trove.llm.agent_loop import read_tool_output
+        out = read_tool_output(self.HISTORY, "c2", offset=99)
+        assert out.startswith("[ERR:READ_RANGE]")
+        assert "length 5" in out and "0..4" in out
+
+    def test_numeric_strings_accepted(self):
+        from trove.llm.agent_loop import read_tool_output
+        out = read_tool_output(self.HISTORY, "c2", offset="1", limit="3")
+        assert out.startswith("[read c2 chars 1:4 of 5]")
+        assert "hor" in out
+
+    def test_missing_id_and_empty_observation(self):
+        from trove.llm.agent_loop import read_tool_output
+        # 无 tool_call_id 的老式条目不进 id 清单
+        out = read_tool_output(
+            [{"name": "x", "arguments": {}, "observation": "old"}], "c1",
+        )
+        assert out.startswith("[ERR:READ_UNKNOWN]")
+        assert "(no tool outputs recorded yet)" in out
+        empty = read_tool_output(
+            [{"tool_call_id": "e", "observation": ""}], "e",
+        )
+        assert empty.startswith("[read e chars 0:0 of 0]")
+
+    async def test_closed_loop_over_run_history(self):
+        """闭环:run 产出 tool_history → 按截断标记里的 id 回读中段。"""
+        from trove.llm.agent_loop import (
+            READ_TOOL_OUTPUT, read_tool_output, read_tool_output_def,
+        )
+
+        async def long(arguments: dict) -> str:
+            return "HEAD-" + "x" * 2000 + "-TAIL"
+
+        llm = ScriptedLLM([
+            {"content": None, "tool_calls": [{"id": "c1", "name": "echo", "arguments": "{}"}]},
+            {"content": "done", "tool_calls": []},
+        ])
+        result = await run_agent_loop(
+            llm, "m", "sys", "user", TOOL_DEF, {"echo": long}, max_rounds=5,
+        )
+        assert "tool_call_id=c1" in llm.calls[1][-1]["content"]  # 标记里的句柄
+        out = read_tool_output(result["tool_history"], "c1", offset=800, limit=600)
+        assert out.startswith("[read c1 chars 800:1400 of 2010]")
+        assert "x" * 600 in out
+        # 定义与常量同名,2c 注册时直接可用
+        d = read_tool_output_def()
+        assert d["function"]["name"] == READ_TOOL_OUTPUT
+        assert d["function"]["parameters"]["required"] == ["tool_call_id"]
+
+
 class TestErrorClassificationWiring:
     """错误分类在 harness 的落地:参数防火墙 + 按类重试决策 + [ERR:] 标注。"""
 
