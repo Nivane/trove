@@ -83,13 +83,19 @@ def _truncate_observation(
 
 # ── 只读回读:被截断观测的中段 ─────────────────────────────
 # 截断标记把 ``tool_call_id`` 留给模型,回读工具按它对 ``tool_history``
-# 寻址,分页取回被截掉的中段——只读、不重跑工具。回读结果照常走
-# ``_model_observation`` 收口(隔离/脱敏在那一处,不在这里另开一条路)。
+# 寻址,分页取回被截掉的中段——只读、不重跑工具。隔离在回喂口
+# ``_model_observation`` 照常生效;脱敏则必须在**回读时重放**(见
+# ``_model_side_text``):tool_history 存的是脱敏前原文,直接切会把
+# 已声明 mask 的单元格原文放回模型面前,且截断标记的字符数/offset
+# 是模型看到的**脱敏后**文本的度量,切原文会让窗口错位。
 READ_TOOL_OUTPUT = "read_tool_output"
 READ_DEFAULT_LIMIT = 600
 # 与注入上限联动:limit 超过 MAX_OBSERVATION_CHARS 读了也会被再截断,
 # 预留 160 字符给头/尾框架,保证一次回读的整条观测不被二次截断。
 READ_MAX_LIMIT = MAX_OBSERVATION_CHARS - 160
+# 回读时脱敏判不了 → 整条扣留。与 ``services/authz/egress.WITHHELD_OBSERVATION``
+# **同文**:分层矩阵禁止 llm → services import(机检冻结),同文由测试钉住。
+READ_WITHHELD_OBSERVATION = "[ERR:EGRESS_REDACT] observation withheld"
 
 
 def read_tool_output_def() -> dict[str, Any]:
@@ -152,11 +158,47 @@ def _nonneg_int(value: Any) -> int | None:
     return None
 
 
+def _model_side_text(entry: dict[str, Any], redactor: Any) -> str | None:
+    """历史条目 → 模型侧全文;脱敏判不了时返回 ``None``(调用方扣留)。
+
+    ``tool_history`` 按审计纪律存**脱敏前原文**,而模型当时看到的是
+    ``_model_observation`` 输出的脱敏后文本。回读要让 offset/字符数与
+    截断标记一致、且不把敏感单元格放回模型面前,就必须先重放同一套
+    ``redact_tool_result``。脱敏是确定性的(hash 同一 salt、redact 同一
+    标记),重放结果与原注入文本逐字节一致。
+
+    结构化观测(``observation_text`` 用 JSON 序列化)先还原成值再脱敏,
+    保住按单元格的粒度;还原不了就把原文交给 redactor 判——数据工具会
+    在那里失败,于是扣留,而不是带着原文回落。
+
+    重放**不重复记账**:这批数据在原观测出境时已计入 egress 汇总,
+    回读只是同一份数据的再切片,再记一次会把 rows/values 翻倍。
+    """
+    raw = str(entry.get("observation") or "")
+    if redactor is None:
+        return raw
+    value: Any = raw
+    if raw.lstrip()[:1] in ("{", "["):
+        try:
+            value = json.loads(raw)
+        except (TypeError, ValueError):
+            value = raw
+    try:
+        redacted, _report = redactor.redact_tool_result(
+            str(entry.get("name") or ""), entry.get("arguments") or {}, value,
+        )
+    except Exception:  # noqa: BLE001 —— 失败方向是扣留,不是回落原文
+        return None
+    return observation_text(redacted)
+
+
 def read_tool_output(
     history: list[dict[str, Any]],
     tool_call_id: Any,
     offset: Any = 0,
     limit: Any = READ_DEFAULT_LIMIT,
+    *,
+    redactor: Any = None,
 ) -> str:
     """从 ``tool_history`` 回读一条观测的字符窗口(纯函数,只读)。
 
@@ -169,6 +211,11 @@ def read_tool_output(
     未读完时尾行给出下一页的 offset(模型做算术不可靠,给现成的)。
     错误一律 ``[ERR:READ_*]`` 前缀,与工具错误观测同一形状,模型可据此
     改参数重试;未知 id 会列出已知 id 清单。
+
+    ``redactor`` 是注册表上的出境脱敏口(鸭子类型 ``redact_tool_result``);
+    传入时窗口切的是**脱敏后的模型侧文本**(见 ``_model_side_text``),
+    offset/字符数与截断标记同源;脱敏失败 → 整条扣留,绝不回落原文。
+    ``None`` 时切历史原文,逐字节保持未装配部署的行为。
     """
     cid = str(tool_call_id or "").strip()
     if not cid:
@@ -196,7 +243,9 @@ def read_tool_output(
             f"known ids: {listing}"
         )
 
-    text = str(entry.get("observation") or "")
+    text = _model_side_text(entry, redactor)
+    if text is None:
+        return READ_WITHHELD_OBSERVATION
     n = len(text)
     if n == 0:
         return f"[read {cid} chars 0:0 of 0]\n(empty observation)"
