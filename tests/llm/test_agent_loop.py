@@ -1030,6 +1030,133 @@ class TestReadToolOutput:
         assert _model_observation(res, registry) == ISOLATED_MARKER
 
 
+class TestReadToolOutputWiring:
+    """P1-② 2c + ③:懒注册、首次截断后下一轮才广告、handler 现场取状态。"""
+
+    async def test_advertised_only_after_first_truncation(self):
+        """round1 观测未截断 → 不广告;截断后下一轮起广告,按标记 id 回读。"""
+        from trove.llm.agent_loop import READ_TOOL_OUTPUT
+
+        calls: list[dict] = []
+
+        class _LLM:
+            async def chat_full(self, model, messages, tools=None, **kwargs):
+                calls.append({"messages": list(messages), "tools": list(tools or [])})
+                n = len(calls)
+                if n == 1:
+                    return {"content": None, "tool_calls": [
+                        {"id": "c1", "name": "long_tool", "arguments": "{}"},
+                    ]}
+                if n == 2:
+                    return {"content": None, "tool_calls": [{
+                        "id": "r1", "name": READ_TOOL_OUTPUT,
+                        "arguments": (
+                            '{"tool_call_id": "c1", "offset": 800, "limit": 600}'
+                        ),
+                    }]}
+                return {"content": "done", "tool_calls": []}
+
+        async def long_tool(arguments: dict) -> str:
+            return "HEAD-" + "x" * 2000 + "-TAIL"
+
+        registry = ToolRegistry()
+        registry.register("long_tool", long_tool, description="long")
+        result = await run_agent_loop(
+            _LLM(), "m", "sys", "user", registry=registry, max_rounds=4,
+        )
+
+        def names(i):
+            return [d["function"]["name"] for d in calls[i]["tools"]]
+
+        # round1:回读工具未激活,不进 defs(默认零工具噪音)
+        assert READ_TOOL_OUTPUT not in names(0)
+        # 截断发生在 round1 观测 → round2 起可见
+        assert READ_TOOL_OUTPUT in names(1)
+        # 截断标记带句柄,回读按它取回被截掉的中段
+        assert "tool_call_id=c1" in calls[1]["messages"][-1]["content"]
+        read_obs = calls[2]["messages"][-1]["content"]
+        assert read_obs.startswith("[read c1 chars 800:1400 of 2010]")
+        assert "x" * 600 in read_obs
+        # 回读调用本身留在 tool_history(审计面)
+        assert [e["name"] for e in result["tool_history"]][-1] == READ_TOOL_OUTPUT
+
+    async def test_short_outputs_never_advertise(self):
+        """从不截断 → 自始至终零工具噪音;懒 spec 仍在(按名可执行)。"""
+        from trove.llm.agent_loop import READ_TOOL_OUTPUT
+
+        captured: list[list[str]] = []
+
+        async def fake_chat_full(model, messages, tools=None, **kwargs):
+            captured.append([t["function"]["name"] for t in (tools or [])])
+            if len(captured) == 1:
+                return {"content": None, "tool_calls": [
+                    {"id": "c1", "name": "echo", "arguments": '{"text": "hi"}'},
+                ]}
+            return {"content": "done", "tool_calls": []}
+
+        from types import SimpleNamespace
+
+        registry = ToolRegistry()
+        registry.register("echo", _echo, description="echo")
+        await run_agent_loop(
+            SimpleNamespace(chat_full=fake_chat_full),
+            "m", "sys", "user", registry=registry, max_rounds=3,
+        )
+        assert all(READ_TOOL_OUTPUT not in defs for defs in captured)
+        assert registry.spec(READ_TOOL_OUTPUT) is not None
+
+    async def test_handler_reads_live_history_and_registry_redactor(self):
+        """handler 不闭包快照:history/redactor 调用时现取(注册表复用不串轮)。"""
+        import json
+
+        from trove.llm.agent_loop import make_read_tool_output_handler
+
+        class _RedactEmail:
+            def redact_tool_result(self, tool_name, args, value):
+                if tool_name != "probe_query":
+                    return value, {}
+                return {**value, "rows": [["***"] for _ in value["rows"]]}, {}
+
+        registry = ToolRegistry(egress_redactor=_RedactEmail())
+        handler = make_read_tool_output_handler(registry)
+        registry.tool_history.append({
+            "name": "probe_query", "arguments": {}, "tool_call_id": "p1",
+            "observation": json.dumps(
+                {"ok": True, "columns": ["email"], "rows": [["a@x.com"]]},
+            ),
+        })
+        out = await handler({"tool_call_id": "p1"})
+        assert "a@x.com" not in out and "***" in out
+        # 同一注册表跑下一轮 → 绑定新历史后旧句柄不再可回读
+        registry.tool_history.clear()
+        out = await handler({"tool_call_id": "p1"})
+        assert out.startswith("[ERR:READ_UNKNOWN]")
+
+    async def test_explicit_registration_not_overwritten(self):
+        """调用方显式注册同名工具时不覆盖(那是调用方的接线选择)。"""
+        from trove.llm.agent_loop import READ_TOOL_OUTPUT
+
+        async def custom(arguments: dict) -> str:
+            return "custom read"
+
+        async def long_tool(arguments: dict) -> str:
+            return "y" * 2000
+
+        async def fake_chat_full(model, messages, tools=None, **kwargs):
+            return {"content": "done", "tool_calls": []}
+
+        from types import SimpleNamespace
+
+        registry = ToolRegistry()
+        registry.register(READ_TOOL_OUTPUT, custom, description="caller's")
+        registry.register("long_tool", long_tool, description="long")
+        await run_agent_loop(
+            SimpleNamespace(chat_full=fake_chat_full),
+            "m", "sys", "user", registry=registry, max_rounds=2,
+        )
+        assert registry.spec(READ_TOOL_OUTPUT).func is custom
+
+
 class TestErrorClassificationWiring:
     """错误分类在 harness 的落地:参数防火墙 + 按类重试决策 + [ERR:] 标注。"""
 

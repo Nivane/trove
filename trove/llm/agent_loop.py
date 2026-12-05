@@ -143,6 +143,27 @@ def read_tool_output_def() -> dict[str, Any]:
     }
 
 
+def make_read_tool_output_handler(registry: ToolRegistry) -> ToolHandler:
+    """``read_tool_output`` 的 handler 工厂:寻址空间是注册表上 **live** 的
+    观测历史与出境脱敏口。
+
+    ``run_agent_loop`` 用它把本工具懒注册进调用方给的注册表(默认不注入
+    prompt;首次观测被截断时才激活)。history 走注册表上的引用、不做闭包
+    快照:同一注册表被复用来跑第二轮循环时,回读必须看到**这一轮**的
+    观测。脱敏同理在调用时现取 ``egress_redactor`` —— 回读重放与注入时
+    是同一套声明(见 ``_model_side_text``)。
+    """
+    async def _handler(arguments: dict[str, Any]) -> str:
+        return read_tool_output(
+            registry.tool_history,
+            arguments.get("tool_call_id"),
+            arguments.get("offset", 0),
+            arguments.get("limit", READ_DEFAULT_LIMIT),
+            redactor=getattr(registry, "egress_redactor", None),
+        )
+    return _handler
+
+
 def _nonneg_int(value: Any) -> int | None:
     """宽松整数参数:接受 int 或纯数字字符串;其余返回 None(调用方报错)。
 
@@ -341,8 +362,17 @@ def _model_observation(
         logger.warning(
             "tool observation isolation: tool=%s patterns=%s", var, ",".join(hits),
         )
+    # ── 观测截断与回读工具 ──
+    # 超长观测在回喂前截断;截断标记带 tool_call_id,模型可用只读的
+    # ``read_tool_output`` 取回被截掉的中段(而不是重跑工具)。截断判据
+    # 用截断前文本长度;首次截断即解锁懒注册的回读工具,下一轮起对模型
+    # 可见(``_round_defs`` 每轮重取 defs)。注册表没挂本工具时是 no-op
+    # (legacy tools 路径 / 单测直建注册表)。
+    text = observation_text(observation)
+    if len(text) > limit:
+        registry.activate_lazy(READ_TOOL_OUTPUT)
     return _truncate_observation(
-        observation_text(observation), limit,
+        text, limit,
         tool_call_id=str(res["tc"].get("id") or ""),
     )
 
@@ -527,6 +557,10 @@ class ToolRegistry:
         # Egress 脱敏口(鸭子类型:``redact_tool_result(name, args, value)``)。
         # None = 未装配(测试直建注册表 / 非生成节点),工具回喂逐字节不变。
         self.egress_redactor: Any = egress_redactor
+        #: 本轮 run 的工具观测历史(``read_tool_output`` 的寻址空间)。
+        #: ``run_agent_loop`` 在循环开始时绑定/重绑这个引用——handler 每次
+        #: 调用现取,复用同一注册表跑下一轮时不会回读到上一轮的残留。
+        self.tool_history: list[dict[str, Any]] = []
         #: 本注册表(= 一轮生成)的出境脱敏汇总:``{tool: {fields, rows, values, withheld?}}``。
         self.egress_report: dict[str, dict[str, Any]] = {}
         if finish:
@@ -820,6 +854,19 @@ async def run_agent_loop(
     guard_hit = False
     budget_why: str | None = None
     tool_history: list[dict[str, Any]] = []
+    # 只读回读工具:懒注册(不进 prompt = 默认零工具噪音),首次观测被
+    # 截断时由 ``_model_observation`` 激活、下一轮起可见。只在调用方给了
+    # 注册表时挂:legacy tools 路径的 defs 是固定列表,激活了也看不到;
+    # 调用方已显式注册同名工具时不覆盖(那是调用方的接线选择)。
+    registry.tool_history = tool_history
+    if not own_registry and registry.spec(READ_TOOL_OUTPUT) is None:
+        read_def = read_tool_output_def()["function"]
+        registry.register_lazy(
+            READ_TOOL_OUTPUT,
+            make_read_tool_output_handler(registry),
+            description=read_def["description"],
+            parameters=read_def["parameters"],
+        )
     # 思考��迹:每轮的模型文本+工具调用+观测,供回退修正上下文使用
     transcript_parts: list[str] = []
     reasoning_parts: list[str] = []
