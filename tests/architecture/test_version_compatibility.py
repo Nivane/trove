@@ -288,6 +288,7 @@ def store_posture(
 CONSTANT_KEYS: frozenset[tuple[str, str]] = frozenset({
     ("trove/__init__.py", "__version__"),
     ("trove/core/run_ledger.py", "LEDGER_VERSION"),
+    ("trove/llm/artifacts.py", "ARTIFACT_VERSION"),
     ("trove/services/decision/rules.py", "SCHEMA_VERSION"),
     ("trove/services/evalset/models.py", "EVALSET_VERSION"),
     ("trove/services/extensions/envelope.py", "DOMAIN_VERSIONS"),
@@ -553,6 +554,18 @@ REGISTRY: tuple[VersionPoint, ...] = (
             "tests/storage/test_run_record_store.py"
             "::TestRecordVersionStamp"
             "::test_record_version_is_preserved_as_an_informational_stamp",
+        ),
+    ),
+    VersionPoint(
+        id="run-artifact-version",
+        authority="trove/llm/artifacts.py::ARTIFACT_VERSION",
+        value=1,
+        kind="format",
+        newer="degrade",
+        older="n/a",
+        evidence=(
+            "tests/llm/test_artifacts.py"
+            "::test_newer_artifact_version_is_unreadable",
         ),
     ),
 )
