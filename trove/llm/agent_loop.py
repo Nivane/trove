@@ -53,10 +53,41 @@ MAX_COMPACT_ROUNDS = 4        # messages 全文保留的最近往返轮数
 COMPACT_PREFIX = "[compacted]"  # 摘要行前缀(编号单调递增的锚点)
 
 
+def _persist_artifact(
+    store: Any,
+    text: str,
+    tool_call_id: str,
+    tool_name: str,
+) -> str:
+    """截断前的全文落盘到 run 级产物仓,返回句柄;失败 → 空串。
+
+    落盘的是**模型侧文本**(已脱敏、已隔离):回读/子代理报告拿到的产物
+    不该比回喂口更敏感。句柄优先用 ``tool_call_id``(同 run 内唯一,重试
+    同一份观测幂等覆盖);空 id 由 store 按内容哈希自动派生。
+
+    降级方向是旧标记:产物仓坏(磁盘满/权限)绝不能打断工具循环——回读
+    只是锦上添花,``tool_history`` 仍是本轮寻址的兜底。
+    """
+    try:
+        meta = store.put(
+            text,
+            artifact_id=tool_call_id,
+            tool_name=tool_name,
+            tool_call_id=tool_call_id,
+        )
+    except Exception as e:  # noqa: BLE001 —— 产物仓失败降级为旧标记
+        logger.warning("artifact persist failed (tool=%s): %s", tool_name, e)
+        return ""
+    return str(getattr(meta, "artifact_id", "") or "")
+
+
 def _truncate_observation(
     obs: str,
     limit: int = MAX_OBSERVATION_CHARS,
     tool_call_id: str = "",
+    *,
+    artifact_store: Any = None,
+    tool_name: str = "",
 ) -> str:
     """超长工具观测截断:头尾各留一段 + 截断标记(注入版;tracing 用全文)。
 
@@ -67,6 +98,10 @@ def _truncate_observation(
     标记带上 ``tool_call_id``(长度封顶 64,不让模型给的 id 反过来撑大
     上下文)——它是回读全文的句柄:``tool_history`` 条目按同一 id 可寻址,
     后续的只读回读工具靠它取到被截掉的中段。没有 id 时标记逐字节不变。
+
+    装配了 ``artifact_store``(run 级产物仓)时,截断前把这份模型侧全文
+    落盘,标记追加 ``artifact=<id>`` 句柄——回读不再依赖进程内的
+    ``tool_history``。落盘失败/未装配时标记**逐字节**保持旧样(兼容)。
     """
     obs = obs or ""
     if len(obs) <= limit:
@@ -75,9 +110,14 @@ def _truncate_observation(
     tail = limit - head
     dropped = len(obs) - limit
     ref = ""
-    cid = str(tool_call_id or "").strip()[:64]
+    raw_id = str(tool_call_id or "").strip()
+    cid = raw_id[:64]
     if cid:
         ref = f"; tool_call_id={cid}"
+    if artifact_store is not None:
+        handle = _persist_artifact(artifact_store, obs, raw_id, tool_name)
+        if handle:
+            ref += f"; artifact={handle}"
     return f"{obs[:head]}\n…[truncated {dropped} chars{ref}]…\n{obs[-tail:]}"
 
 
@@ -367,13 +407,17 @@ def _model_observation(
     # ``read_tool_output`` 取回被截掉的中段(而不是重跑工具)。截断判据
     # 用截断前文本长度;首次截断即解锁懒注册的回读工具,下一轮起对模型
     # 可见(``_round_defs`` 每轮重取 defs)。注册表没挂本工具时是 no-op
-    # (legacy tools 路径 / 单测直建注册表)。
+    # (legacy tools 路径 / 单测直建注册表)。注册表装配了 run 级产物仓
+    # (``artifact_store``)时,同一路径把模型侧全文落盘、标记追加句柄;
+    # 未装配/落盘失败 → 标记逐字节保持旧样。
     text = observation_text(observation)
     if len(text) > limit:
         registry.activate_lazy(READ_TOOL_OUTPUT)
     return _truncate_observation(
         text, limit,
         tool_call_id=str(res["tc"].get("id") or ""),
+        artifact_store=getattr(registry, "artifact_store", None),
+        tool_name=str(res["tc"].get("name") or ""),
     )
 
 
@@ -546,6 +590,7 @@ class ToolRegistry:
         finish: bool = False,
         allowed_roles: list[str] | None = None,
         egress_redactor: Any = None,
+        artifact_store: Any = None,
     ):
         self._specs: dict[str, ToolSpec] = {}
         self._lazy_specs: dict[str, ToolSpec] = {}
@@ -557,6 +602,10 @@ class ToolRegistry:
         # Egress 脱敏口(鸭子类型:``redact_tool_result(name, args, value)``)。
         # None = 未装配(测试直建注册表 / 非生成节点),工具回喂逐字节不变。
         self.egress_redactor: Any = egress_redactor
+        # Run 级产物仓(鸭子类型:``put(text, artifact_id=...) -> meta``)。
+        # None = 未装配,截断标记保持旧样(逐字节);装配后超限观测落盘,
+        # 标记追加 ``artifact=<id>`` 句柄(见 ``_truncate_observation``)。
+        self.artifact_store: Any = artifact_store
         #: 本轮 run 的工具观测历史(``read_tool_output`` 的寻址空间)。
         #: ``run_agent_loop`` 在循环开始时绑定/重绑这个引用——handler 每次
         #: 调用现取,复用同一注册表跑下一轮时不会回读到上一轮的残留。
