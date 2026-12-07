@@ -88,6 +88,35 @@ class TestNormalLoop:
         assert registry.egress_report["echo"]["rows"] == 1
         assert registry.egress_report["echo"]["fields"] == {"phone": "partial"}
 
+    async def test_truncated_observation_artifact_is_masked(self, tmp_path):
+        """产物仓落的是模型侧(脱敏后)全文——句柄回读不得比回喂口更敏感。"""
+        from trove.llm.artifacts import ArtifactStore
+
+        class _LongMask:
+            def redact_tool_result(self, name, args, value):
+                return str(value).replace(RAW, MASKED), {}
+
+        async def long_raw(arguments):
+            return "HEAD-" + RAW + "-" + "x" * 3000
+
+        store = ArtifactStore(tmp_path)
+        registry = ToolRegistry(egress_redactor=_LongMask(), artifact_store=store)
+        registry.register("echo", long_raw)
+        llm = ScriptedLLM([
+            {"content": None, "tool_calls": [_tc("c1", "echo")]},
+            {"content": "done", "tool_calls": []},
+        ])
+        result = await run_agent_loop(
+            llm, "m", "sys", "user", registry=registry, max_rounds=5,
+        )
+        assert "artifact=c1" in llm.calls[1][-1]["content"]
+        stored = store.get("c1")
+        assert stored is not None
+        assert MASKED in stored
+        assert RAW not in stored
+        # 审计面仍保留原文(与模型/产物面分离)
+        assert RAW in result["tool_history"][0]["observation"]
+
     async def test_no_redactor_is_byte_identical(self):
         registry = _registry()
         llm = ScriptedLLM([

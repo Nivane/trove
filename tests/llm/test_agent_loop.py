@@ -11,6 +11,7 @@ import time
 
 
 from trove.llm.agent_loop import ToolRegistry, _truncate_observation, run_agent_loop
+from trove.llm.artifacts import ArtifactStore
 
 
 class ScriptedLLM:
@@ -688,6 +689,92 @@ class TestContextWindowGuards:
         out2 = _truncate_observation(obs, 800, tool_call_id=long_id)
         assert f"tool_call_id={'z' * 64}" in out2
         assert "z" * 65 not in out2
+
+    def test_truncation_without_store_is_byte_identical(self):
+        """未装配产物仓(或旧调用点)→ 标记逐字节保持 P1-④ 之前的形态。"""
+        obs = "HEAD-" + "x" * 2000 + "-TAIL"
+        out = _truncate_observation(obs, 800, tool_call_id="call_abc")
+        assert out == (
+            f"{obs[:500]}\n…[truncated 1210 chars; tool_call_id=call_abc]…\n"
+            f"{obs[-300:]}"
+        )
+        assert "artifact=" not in out
+
+    def test_truncation_persists_artifact_and_marker_handle(self, tmp_path):
+        """装配产物仓 → 全文落盘(进程重启仍可读),标记追加 artifact 句柄。"""
+        store = ArtifactStore(tmp_path)
+        obs = "HEAD-" + "x" * 2000 + "-TAIL"
+        out = _truncate_observation(
+            obs, 800, tool_call_id="call_abc",
+            artifact_store=store, tool_name="probe_query",
+        )
+        assert "tool_call_id=call_abc" in out
+        assert "artifact=call_abc" in out
+        # 落盘的是截断前全文,不是注入窗口
+        assert store.get("call_abc") == obs
+        meta = store.meta("call_abc")
+        assert meta is not None
+        assert meta.tool_name == "probe_query"
+        assert meta.tool_call_id == "call_abc"
+        assert meta.chars == len(obs)
+
+    def test_truncation_empty_id_uses_content_hash_handle(self, tmp_path):
+        """无 tool_call_id 时由 store 按内容哈希派生句柄,标记仍可寻址。"""
+        import re
+
+        store = ArtifactStore(tmp_path)
+        obs = "y" * 2000
+        out = _truncate_observation(obs, 800, artifact_store=store)
+        match = re.search(r"artifact=(a-[0-9a-f]{16})", out)
+        assert match is not None
+        assert store.get(match.group(1)) == obs
+        assert "tool_call_id=" not in out
+
+    def test_truncation_store_failure_degrades_to_old_marker(self):
+        """产物仓失败绝不打断工具循环:降级为不落盘的旧标记。"""
+        class _BrokenStore:
+            def put(self, *args, **kwargs):
+                raise OSError("disk full")
+
+        obs = "HEAD-" + "x" * 2000 + "-TAIL"
+        out = _truncate_observation(
+            obs, 800, tool_call_id="call_abc", artifact_store=_BrokenStore(),
+        )
+        assert "tool_call_id=call_abc" in out
+        assert "artifact=" not in out
+        assert out.startswith("HEAD-")
+        assert out.endswith("-TAIL")
+
+    def test_truncation_short_observation_writes_nothing(self, tmp_path):
+        """未超限的观测不落盘——产物仓只存「模型看不全」的那些。"""
+        store = ArtifactStore(tmp_path)
+        obs = "short"
+        assert _truncate_observation(
+            obs, 800, tool_call_id="c1", artifact_store=store,
+        ) == obs
+        assert store.list() == []
+
+    async def test_agent_loop_persists_truncated_observation(self, tmp_path):
+        """注册表装配产物仓 → 循环里超限观测落盘,标记带句柄(不依赖 history)。"""
+        store = ArtifactStore(tmp_path)
+
+        async def long(arguments: dict) -> str:
+            return "x" * 2000
+
+        llm = ScriptedLLM([
+            {"content": None, "tool_calls": [{"id": "c1", "name": "echo", "arguments": "{}"}]},
+            {"content": "done", "tool_calls": []},
+        ])
+        registry = ToolRegistry(artifact_store=store)
+        registry.register("echo", long, description="echo")
+        result = await run_agent_loop(
+            llm, "m", "sys", "user", registry=registry, max_rounds=5,
+        )
+        injected = llm.calls[1][-1]["content"]
+        assert "artifact=c1" in injected
+        assert store.get("c1") == "x" * 2000
+        # tool_history(审计面)仍是全文,与产物仓互不替代
+        assert result["tool_history"][0]["observation"] == "x" * 2000
 
     async def test_long_tool_observation_truncated_in_messages(self):
         """超长观测在注入 messages 里截断,但 tool_history 保留全文。"""
