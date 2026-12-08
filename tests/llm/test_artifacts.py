@@ -9,6 +9,7 @@ import pytest
 from trove.llm.artifacts import (
     ARTIFACT_VERSION,
     ArtifactStore,
+    run_artifact_store,
     slugify_artifact_id,
 )
 
@@ -195,3 +196,30 @@ def test_concurrent_same_id_leaves_one_valid_payload(tmp_path):
     assert payload["version"] == ARTIFACT_VERSION
     assert payload["text"] in contents
     assert store.get("same") == payload["text"]
+
+
+def test_run_artifact_store_layout_under_home_runs(tmp_path):
+    """run 级产物仓与 run 日志同族布局:``{home}/runs/<run>/artifacts``。"""
+    store = run_artifact_store(tmp_path, "run-123")
+    assert store is not None
+    meta = store.put("payload", "c1")
+    assert (tmp_path / "runs" / "run-123" / "artifacts" / f"{meta.artifact_id}.json").is_file()
+    # 构造本身零磁盘写入:目录在首次 put 时才出现
+    other = run_artifact_store(tmp_path, "run-456")
+    assert other is not None
+    assert not (tmp_path / "runs" / "run-456").exists()
+
+
+def test_run_artifact_store_requires_home_and_run(tmp_path):
+    assert run_artifact_store("", "r1") is None
+    assert run_artifact_store("   ", "r1") is None
+    assert run_artifact_store(tmp_path, "") is None
+    assert run_artifact_store(tmp_path, None) is None
+
+
+def test_run_artifact_store_slugifies_run_id(tmp_path):
+    """run_id 是外部输入:路径分隔符/``..`` 不能逃出 runs 目录。"""
+    store = run_artifact_store(tmp_path, "../../evil/run")
+    assert store is not None
+    resolved = store.root.resolve()
+    assert resolved.is_relative_to((tmp_path / "runs").resolve())

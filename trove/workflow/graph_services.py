@@ -11,10 +11,13 @@ from dataclasses import dataclass
 from typing import Any
 
 from trove.core.config import AgentConfig
+from trove.core.logging import get_logger
 from trove.llm.gateway import LLMGateway
 from trove.services.datasource.catalog import CatalogService
 from trove.services.datasource.registry import ConnectorRegistry
 from trove.services.kb.service import KbService
+
+logger = get_logger(__name__)
 
 
 @dataclass
@@ -34,6 +37,10 @@ class GraphServices:
     # optional LLM-egress redactor (services/authz/egress.EgressRedactor);
     # None → built lazily from semantic_layer + config by ``_egress_redactor``.
     egress: Any | None = None
+    # optional run_id → 工具产物仓 factory(P1-④ 4c)。None = 不落盘:截断
+    # 标记退化为 history-only 的旧形态。生产在 ``main.py`` 按 config.home
+    # 装配;测试/嵌入不装配 → 零磁盘写入。
+    artifacts: Any | None = None
 
 
 def _egress_redactor(services: GraphServices):
@@ -52,6 +59,27 @@ def _egress_redactor(services: GraphServices):
         )
         services.egress = redactor
     return redactor
+
+
+def _artifact_store_for(services: "GraphServices", run_id: str):
+    """run_id → 工具产物仓(P1-④);未装配/定位失败 → ``None``。
+
+    工厂由组合根装配(``main.py`` 把 ``config.home`` 绑进
+    ``llm.artifacts.run_artifact_store``),测试/嵌入环境不装 → 零磁盘写入,
+    截断标记逐字节保持 history-only 的旧形态。定位失败绝不拦生成:
+    产物仓是锦上添花,``tool_history`` 仍是回读兜底。
+    """
+    factory = services.artifacts
+    rid = str(run_id or "").strip()
+    if factory is None or not rid:
+        return None
+    try:
+        return factory(rid)
+    except Exception as e:  # noqa: BLE001 —— 产物仓不可用不拦生成
+        logger.warning(
+            "artifact store unavailable (run=%s): %s", rid[:64], e,
+        )
+        return None
 
 
 def _build_authorizer(services: "GraphServices"):
