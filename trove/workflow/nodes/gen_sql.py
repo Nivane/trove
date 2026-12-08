@@ -1122,6 +1122,7 @@ def build_sql_registry(
     authorizer: Any = None,
     principal: Any = None,
     model: Any = None,
+    artifact_store: Any = None,
 ):
     """gen_sql ReAct 循环的注册表工厂:返回注册表(已注册工具 + 归因切片)。
 
@@ -1175,6 +1176,11 @@ def build_sql_registry(
             ``None`` 处理(= 没有主体 → A1 拒绝),不「尽量解出一部分」。
         model: 语义模型(声明 RLS 的来源);None 时从 ``semantic_provider``
             取一次快照,读不出 → 只套主体 grant(绝不因此拦下问题)。
+        artifact_store: run 级工具产物仓(``llm.artifacts.ArtifactStore``,
+            鸭子类型)。装配后超限工具观测在注入侧截断前落盘,标记带摘要
+            与句柄;None = 不落盘(标记逐字节保持旧样,回读仍走内存
+            ``tool_history``)。由 ``gen_chain`` 按 ``state.run_id`` 构造
+            并传入 —— 测试/嵌入环境不装配 = 零磁盘写入。
     """
     from trove.llm.agent_loop import ToolRegistry
 
@@ -1200,6 +1206,7 @@ def build_sql_registry(
 
     registry = ToolRegistry(
         finish=finish, allowed_roles=roles, egress_redactor=egress,
+        artifact_store=artifact_store,
     )
     registry.check_hits = []
     # check_result **通过**的次数。今天通过时 hits 为空,配合 graphs 的

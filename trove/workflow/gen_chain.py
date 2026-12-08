@@ -41,6 +41,7 @@ from trove.workflow.context_budget import (
 from trove.workflow.context_score import history_items, relevance_score
 from trove.workflow.graph_services import (
     GraphServices,
+    _artifact_store_for,
     _build_authorizer,
     _egress_redactor,
 )
@@ -229,6 +230,9 @@ async def _run_candidate_subagent(
         # 同一份行/列 scope(与主 agent 注册表同参,不吃"候选更宽松"的亏)。
         authorizer=_build_authorizer(services),
         principal=state.principal,
+        # 候选的观测与主 agent 同一个 run 产物仓:超限观测落盘、摘要+句柄
+        # 注入(同一 run 内 tool_call_id 唯一,不与主 agent 产物撞名)。
+        artifact_store=_artifact_store_for(services, state.run_id),
     )
     prompt = build_sql_prompt_from_state(rotated)
     # ① Prompt caching:与主路径同策略——前缀校验在 agent_loop 内部,
@@ -1028,6 +1032,9 @@ def make_gen_generate(
                 # 与 execute_sql 同源,主体 wire 原样传 —— 两次解析会漂移。
                 authorizer=_build_authorizer(services),
                 principal=state.principal,
+                # run 级产物仓:超限观测落盘 {home}/runs/<run>/artifacts,
+                # 注入侧截断标记带摘要 + 句柄(未装配 → 旧标记逐字节不变)。
+                artifact_store=_artifact_store_for(services, state.run_id),
             )
             # 懒工具名快照:装配 dump 要靠"跑之前的懒集合 + 跑之后还剩谁在
             # 懒集合里"才能判出 lazy/activated(解锁过的会移出 _lazy_specs,

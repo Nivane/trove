@@ -22,6 +22,7 @@ from trove.core.logging import get_logger
 from trove.storage.session_store import SessionStore
 from trove.storage.checkpoint_store import build_checkpointer
 from trove.llm.gateway import LLMGateway
+from trove.llm.artifacts import run_artifact_store
 from trove.services.datasource.registry import ConnectorRegistry
 from trove.services.datasource.catalog import CatalogService
 from trove.services.datasource.demo_setup import setup_demo_datasource
@@ -426,6 +427,9 @@ async def create_app_components(
         lineage=lineage,
         memory=memory,
         skills=skills,
+        # run 级工具产物仓:超限工具观测落盘 {home}/runs/<run>/artifacts,
+        # 注入侧只给摘要 + 句柄。只在组装根装配 —— 测试/嵌入不装 = 零磁盘写。
+        artifacts=lambda run_id: run_artifact_store(config.home, run_id),
     )
     graphs = build_graphs(services, checkpointer=checkpointer)
 

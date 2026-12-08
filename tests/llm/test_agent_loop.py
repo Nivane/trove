@@ -701,7 +701,7 @@ class TestContextWindowGuards:
         assert "artifact=" not in out
 
     def test_truncation_persists_artifact_and_marker_handle(self, tmp_path):
-        """装配产物仓 → 全文落盘(进程重启仍可读),标记追加 artifact 句柄。"""
+        """装配产物仓 → 全文落盘(进程重启仍可读),标记带摘要 + 句柄。"""
         store = ArtifactStore(tmp_path)
         obs = "HEAD-" + "x" * 2000 + "-TAIL"
         out = _truncate_observation(
@@ -709,6 +709,8 @@ class TestContextWindowGuards:
             artifact_store=store, tool_name="probe_query",
         )
         assert "tool_call_id=call_abc" in out
+        # 摘要:全文字符数/行数(注入侧只给摘要 + 句柄,不给全文)
+        assert "full=2010 chars/1 lines" in out
         assert "artifact=call_abc" in out
         # 落盘的是截断前全文,不是注入窗口
         assert store.get("call_abc") == obs
@@ -717,6 +719,23 @@ class TestContextWindowGuards:
         assert meta.tool_name == "probe_query"
         assert meta.tool_call_id == "call_abc"
         assert meta.chars == len(obs)
+
+    def test_truncation_marker_budget_is_bounded(self, tmp_path):
+        """摘要 + 句柄整体有界:长 id 不让标记膨胀(id ≤ 64,摘要 ≤ 40)。"""
+        store = ArtifactStore(tmp_path)
+        obs = "HEAD-" + "x" * 2000 + "-TAIL"
+        long_id = "z" * 200
+        out = _truncate_observation(
+            obs, 800, tool_call_id=long_id, artifact_store=store,
+        )
+        # 句柄与标记 id 同一个值(封顶 64),按模型看到的句柄可直接回读
+        assert f"tool_call_id={'z' * 64}" in out
+        assert f"artifact={'z' * 64}" in out
+        assert "z" * 65 not in out
+        assert store.get("z" * 64) == obs
+        assert store.meta("z" * 64).tool_call_id == long_id  # 审计面记原文
+        # 注入预算:窗口 800 + 标记框架与摘要 ~220 上限
+        assert len(out) < 800 + 220
 
     def test_truncation_empty_id_uses_content_hash_handle(self, tmp_path):
         """无 tool_call_id 时由 store 按内容哈希派生句柄,标记仍可寻址。"""

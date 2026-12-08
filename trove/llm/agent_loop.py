@@ -56,14 +56,18 @@ COMPACT_PREFIX = "[compacted]"  # 摘要行前缀(编号单调递增的锚点)
 def _persist_artifact(
     store: Any,
     text: str,
+    artifact_id: str,
     tool_call_id: str,
     tool_name: str,
 ) -> str:
     """截断前的全文落盘到 run 级产物仓,返回句柄;失败 → 空串。
 
     落盘的是**模型侧文本**(已脱敏、已隔离):回读/子代理报告拿到的产物
-    不该比回喂口更敏感。句柄优先用 ``tool_call_id``(同 run 内唯一,重试
-    同一份观测幂等覆盖);空 id 由 store 按内容哈希自动派生。
+    不该比回喂口更敏感。句柄用**已封顶 64 字符的** ``tool_call_id``
+    (同 run 内唯一,重试同一份观测幂等覆盖)——模型在标记里看到的
+    ``artifact=`` 与 ``tool_call_id=`` 因此是同一个值,长 id 不会把
+    句柄撑大(标记长度预算的一部分);审计字段 ``tool_call_id`` 记原文。
+    空 id 由 store 按内容哈希自动派生。
 
     降级方向是旧标记:产物仓坏(磁盘满/权限)绝不能打断工具循环——回读
     只是锦上添花,``tool_history`` 仍是本轮寻址的兜底。
@@ -71,7 +75,7 @@ def _persist_artifact(
     try:
         meta = store.put(
             text,
-            artifact_id=tool_call_id,
+            artifact_id=artifact_id,
             tool_name=tool_name,
             tool_call_id=tool_call_id,
         )
@@ -79,6 +83,16 @@ def _persist_artifact(
         logger.warning("artifact persist failed (tool=%s): %s", tool_name, e)
         return ""
     return str(getattr(meta, "artifact_id", "") or "")
+
+
+def _artifact_digest(text: str) -> str:
+    """产物摘要(确定性、有界):全文字符数/行数。
+
+    注入侧只给这份摘要 + 句柄,不给全文——模型据它判断中间段值不值得
+    用 ``read_tool_output`` 回读。字数/行数都是数字,摘要长度与输入规模
+    无关(≤ 40 字符),不会成为上下文放大的新路径。
+    """
+    return f"full={len(text)} chars/{text.count(chr(10)) + 1} lines"
 
 
 def _truncate_observation(
@@ -100,8 +114,10 @@ def _truncate_observation(
     后续的只读回读工具靠它取到被截掉的中段。没有 id 时标记逐字节不变。
 
     装配了 ``artifact_store``(run 级产物仓)时,截断前把这份模型侧全文
-    落盘,标记追加 ``artifact=<id>`` 句柄——回读不再依赖进程内的
-    ``tool_history``。落盘失败/未装配时标记**逐字节**保持旧样(兼容)。
+    落盘,标记追加**摘要 + 句柄**(``full=N chars/M lines; artifact=<id>``)
+    ——回读不再依赖进程内的 ``tool_history``。整段标记预算有界:
+    id ≤ 64 字符 + 摘要 ≤ 40 字符。落盘失败/未装配时标记**逐字节**保持
+    旧样(兼容)。
     """
     obs = obs or ""
     if len(obs) <= limit:
@@ -115,9 +131,9 @@ def _truncate_observation(
     if cid:
         ref = f"; tool_call_id={cid}"
     if artifact_store is not None:
-        handle = _persist_artifact(artifact_store, obs, raw_id, tool_name)
+        handle = _persist_artifact(artifact_store, obs, cid, raw_id, tool_name)
         if handle:
-            ref += f"; artifact={handle}"
+            ref += f"; {_artifact_digest(obs)}; artifact={handle}"
     return f"{obs[:head]}\n…[truncated {dropped} chars{ref}]…\n{obs[-tail:]}"
 
 

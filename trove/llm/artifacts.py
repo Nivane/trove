@@ -256,3 +256,19 @@ class ArtifactStore:
             if meta.created_at < cutoff and self.delete(meta.artifact_id):
                 removed += 1
         return removed
+
+
+def run_artifact_store(home: Any, run_id: Any) -> ArtifactStore | None:
+    """按 run 定位产物仓:``{home}/runs/<run>/artifacts``;run/home 缺失 → None。
+
+    与 run 日志同族布局(``{home}/runs/<run_id>.log``)——同一 run 的
+    可读产物放在一起,``home`` 由 ``AgentConfig.home`` 给,不做隐式默认:
+    定位不出**不落盘**(截断标记退化为 history-only),绝不写进意料外的目录。
+    ``run_id`` 走 ``slugify_artifact_id``:run_id 是外部输入(API/CLI 可给),
+    路径分隔符与 ``..`` 不能逃出产物根。目录在首次 ``put`` 时才创建。
+    """
+    slug = slugify_artifact_id(run_id)
+    base = str(home or "").strip()
+    if not slug or not base:
+        return None
+    return ArtifactStore(Path(base).expanduser() / "runs" / slug / "artifacts")
