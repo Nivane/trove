@@ -1136,6 +1136,157 @@ class TestReadToolOutput:
         assert _model_observation(res, registry) == ISOLATED_MARKER
 
 
+class TestReadToolOutputArtifact:
+    """P1-④ 4d:回读按句柄寻址——产物仓优先,miss 回落 history(口径不变)。"""
+
+    LONG = "HEAD-" + "a" * 1882 + "-TAIL"  # 1892 chars
+
+    @staticmethod
+    def _store(tmp_path):
+        from trove.llm.artifacts import ArtifactStore
+        return ArtifactStore(tmp_path)
+
+    def test_artifact_hit_reads_without_history(self, tmp_path):
+        """进程重启/history 已清空:按标记里的句柄仍能取回被截掉的中段。"""
+        from trove.llm.agent_loop import read_tool_output
+
+        store = self._store(tmp_path)
+        store.put(self.LONG, artifact_id="c1", tool_name="probe_query")
+        out = read_tool_output([], "c1", offset=500, limit=600, artifacts=store)
+        assert out.startswith("[read c1 chars 500:1100 of 1892]")
+        assert "a" * 600 in out
+        assert out.endswith("[next offset=1100]")
+
+    def test_history_fallback_when_artifact_missing(self, tmp_path):
+        """产物仓没有该句柄 → 照旧回落 history,行为不变。"""
+        from trove.llm.agent_loop import read_tool_output
+
+        out = read_tool_output(
+            [{"tool_call_id": "c2", "observation": "hello world"}],
+            "c2", artifacts=self._store(tmp_path),
+        )
+        assert out.startswith("[read c2 chars 0:11 of 11]")
+        assert "hello world" in out
+
+    def test_artifact_wins_when_both_present(self, tmp_path):
+        """同一句柄两边都有 → 产物仓优先(它是落盘的模型侧全文)。"""
+        from trove.llm.agent_loop import read_tool_output
+
+        store = self._store(tmp_path)
+        store.put("artifact-side-" + "A" * 100, artifact_id="c3")
+        out = read_tool_output(
+            [{"tool_call_id": "c3", "observation": "history-side-" + "H" * 100}],
+            "c3", limit=10_000, artifacts=store,
+        )
+        assert "artifact-side-" in out
+        assert "history-side-" not in out
+
+    def test_artifact_hit_does_not_replay_redaction(self, tmp_path):
+        """产物落盘前已过脱敏/隔离:命中时不再调 redactor;history 回落照旧扣留。"""
+        from trove.llm.agent_loop import (
+            READ_WITHHELD_OBSERVATION, read_tool_output,
+        )
+
+        calls: list[str] = []
+
+        class _Boom:
+            def redact_tool_result(self, tool_name, args, value):
+                calls.append(str(tool_name))
+                raise RuntimeError("semantic model unavailable")
+
+        store = self._store(tmp_path)
+        store.put(self.LONG, artifact_id="c4")
+        out = read_tool_output(
+            [], "c4", offset=500, limit=600, artifacts=store, redactor=_Boom(),
+        )
+        assert "a" * 600 in out and calls == []
+        # 同一 redactor 在 history 路径上仍生效:判不了 → 整条扣留
+        hist = [{
+            "name": "probe_query", "arguments": {}, "tool_call_id": "c5",
+            "observation": "raw",
+        }]
+        assert read_tool_output(
+            hist, "c5", artifacts=store, redactor=_Boom(),
+        ) == READ_WITHHELD_OBSERVATION
+
+    def test_unknown_lists_history_and_artifact_ids(self, tmp_path):
+        from trove.llm.agent_loop import read_tool_output
+
+        store = self._store(tmp_path)
+        store.put("x", artifact_id="a1")
+        out = read_tool_output(
+            [{"tool_call_id": "h1", "observation": "y"}], "zz", artifacts=store,
+        )
+        assert out.startswith("[ERR:READ_UNKNOWN]")
+        assert "h1" in out and "a1" in out
+
+    def test_broken_store_degrades_to_history(self):
+        """产物仓读失败是 miss 不是错误:history 兜底仍读得到。"""
+        from trove.llm.agent_loop import read_tool_output
+
+        class _Broken:
+            def get(self, *args):
+                raise OSError("disk")
+
+            def list(self):
+                raise OSError("disk")
+
+        out = read_tool_output(
+            [{"tool_call_id": "c1", "observation": "still here"}],
+            "c1", artifacts=_Broken(),
+        )
+        assert "still here" in out
+
+    def test_marker_digest_matches_artifact_readback(self, tmp_path):
+        """闭环:标记的 full=N 与产物长度一致,按标记句柄回读到同一份全文。"""
+        import re
+
+        from trove.llm.agent_loop import (
+            READ_MAX_LIMIT, _truncate_observation, read_tool_output,
+        )
+
+        store = self._store(tmp_path)
+        marker = _truncate_observation(
+            self.LONG, 800, tool_call_id="call_9", artifact_store=store,
+        )
+        assert f"full={len(self.LONG)} chars" in marker
+        match = re.search(r"artifact=([A-Za-z0-9._-]+)", marker)
+        assert match is not None and match.group(1) == "call_9"
+        # 回读窗口按 artifact 文本切:第一页与尾页拼起来就是模型侧全文
+        first = read_tool_output([], "call_9", limit=5000, artifacts=store)
+        assert first.startswith(f"[read call_9 chars 0:{READ_MAX_LIMIT} of 1892]")
+        body = first.split("\n", 1)[1].rsplit("\n[next offset=", 1)[0]
+        assert body == self.LONG[:READ_MAX_LIMIT]
+        last = read_tool_output(
+            [], "call_9", offset=1280, limit=5000, artifacts=store,
+        )
+        assert last.startswith("[read call_9 chars 1280:1892 of 1892]")
+        assert last.endswith("-TAIL")
+
+    def test_content_hash_handle_is_readable(self, tmp_path):
+        """无 tool_call_id 时标记只给内容哈希句柄,模型照样能回读。"""
+        import re
+
+        from trove.llm.agent_loop import _truncate_observation, read_tool_output
+
+        store = self._store(tmp_path)
+        marker = _truncate_observation(self.LONG, 800, artifact_store=store)
+        match = re.search(r"artifact=(a-[0-9a-f]{16})", marker)
+        assert match is not None
+        out = read_tool_output([], match.group(1), artifacts=store)
+        assert out.startswith(f"[read {match.group(1)} chars 0:600 of 1892]")
+
+    async def test_handler_reads_artifact_when_history_empty(self, tmp_path):
+        """handler 把注册表上的产物仓一起接进回读(重启后 history 不在也读得到)。"""
+        from trove.llm.agent_loop import ToolRegistry, make_read_tool_output_handler
+
+        store = self._store(tmp_path)
+        store.put(self.LONG, artifact_id="c7")
+        registry = ToolRegistry(artifact_store=store)
+        out = await make_read_tool_output_handler(registry)({"tool_call_id": "c7"})
+        assert out.startswith("[read c7 chars 0:600 of 1892]")
+
+
 class TestReadToolOutputWiring:
     """P1-② 2c + ③:懒注册、首次截断后下一轮才广告、handler 现场取状态。"""
 

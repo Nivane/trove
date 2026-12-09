@@ -138,12 +138,14 @@ def _truncate_observation(
 
 
 # ── 只读回读:被截断观测的中段 ─────────────────────────────
-# 截断标记把 ``tool_call_id`` 留给模型,回读工具按它对 ``tool_history``
-# 寻址,分页取回被截掉的中段——只读、不重跑工具。隔离在回喂口
-# ``_model_observation`` 照常生效;脱敏则必须在**回读时重放**(见
-# ``_model_side_text``):tool_history 存的是脱敏前原文,直接切会把
-# 已声明 mask 的单元格原文放回模型面前,且截断标记的字符数/offset
-# 是模型看到的**脱敏后**文本的度量,切原文会让窗口错位。
+# 截断标记把句柄留给模型(``tool_call_id=``,装配产物仓时另有
+# ``artifact=``,两者同值),回读工具先按句柄查 run 级产物仓、miss 再
+# 回落本轮 ``tool_history``,分页取回被截掉的中段——只读、不重跑工具。
+# 隔离在回喂口 ``_model_observation`` 照常生效;history 存的是脱敏前
+# 原文,回落到它时必须在**回读时重放脱敏**(见 ``_model_side_text``):
+# 直接切会把已声明 mask 的单元格原文放回模型面前,且截断标记的字符数/
+# offset 是模型看到的**脱敏后**文本的度量,切原文会让窗口错位。产物仓
+# 里的文本在落盘前已过同一脱敏口与隔离核,命中时不再重放。
 READ_TOOL_OUTPUT = "read_tool_output"
 READ_DEFAULT_LIMIT = 600
 # 与注入上限联动:limit 超过 MAX_OBSERVATION_CHARS 读了也会被再截断,
@@ -166,9 +168,11 @@ def read_tool_output_def() -> dict[str, Any]:
             "description": (
                 "Read a page of a tool output stored earlier in this run. "
                 "Long tool observations are truncated in your view (head + "
-                "tail) and the truncation marker carries its tool_call_id. "
-                "Use this to recover the omitted middle. Read-only: it does "
-                "not re-run the tool. Example: marker "
+                "tail); the truncation marker carries the handle to read it "
+                "back: its tool_call_id, or the artifact=<id> value when "
+                "present — pass either as tool_call_id. Use this to recover "
+                "the omitted middle. Read-only: it does not re-run the tool. "
+                "Example: marker "
                 "'…[truncated 1200 chars; tool_call_id=c1]…' → "
                 "read_tool_output(tool_call_id=\"c1\", offset=0, limit=600)."
             ),
@@ -177,7 +181,10 @@ def read_tool_output_def() -> dict[str, Any]:
                 "properties": {
                     "tool_call_id": {
                         "type": "string",
-                        "description": "The tool_call_id from the truncation marker.",
+                        "description": (
+                            "The tool_call_id (or artifact handle) from the "
+                            "truncation marker."
+                        ),
                     },
                     "offset": {
                         "type": "integer",
@@ -206,8 +213,8 @@ def make_read_tool_output_handler(registry: ToolRegistry) -> ToolHandler:
     ``run_agent_loop`` 用它把本工具懒注册进调用方给的注册表(默认不注入
     prompt;首次观测被截断时才激活)。history 走注册表上的引用、不做闭包
     快照:同一注册表被复用来跑第二轮循环时,回读必须看到**这一轮**的
-    观测。脱敏同理在调用时现取 ``egress_redactor`` —— 回读重放与注入时
-    是同一套声明(见 ``_model_side_text``)。
+    观测。脱敏与产物仓同理在调用时现取:产物仓是落盘的模型侧全文,
+    history 回落时重放脱敏与注入时是同一套声明(见 ``_model_side_text``)。
     """
     async def _handler(arguments: dict[str, Any]) -> str:
         return read_tool_output(
@@ -216,6 +223,7 @@ def make_read_tool_output_handler(registry: ToolRegistry) -> ToolHandler:
             arguments.get("offset", 0),
             arguments.get("limit", READ_DEFAULT_LIMIT),
             redactor=getattr(registry, "egress_redactor", None),
+            artifacts=getattr(registry, "artifact_store", None),
         )
     return _handler
 
@@ -276,10 +284,16 @@ def read_tool_output(
     limit: Any = READ_DEFAULT_LIMIT,
     *,
     redactor: Any = None,
+    artifacts: Any = None,
 ) -> str:
-    """从 ``tool_history`` 回读一条观测的字符窗口(纯函数,只读)。
+    """按句柄回读一条被截断观测的字符窗口(只读)。
 
-    ``tool_call_id`` 来自截断标记。返回带位置头的窗口文本::
+    ``tool_call_id`` 来自截断标记——装配产物仓时标记另给 ``artifact=``
+    句柄,两者同值,传哪个都行。寻址**先查产物仓、miss 再回落
+    ``tool_history``**:产物仓是落盘的模型侧全文,进程重启/跨子代理仍可
+    读;history 是本轮内存审计面,产物仓未装配或读不到时照旧兜底。
+
+    返回带位置头的窗口文本::
 
         [read c1 chars 600:1200 of 2000]
         <该窗口原文>
@@ -287,12 +301,19 @@ def read_tool_output(
 
     未读完时尾行给出下一页的 offset(模型做算术不可靠,给现成的)。
     错误一律 ``[ERR:READ_*]`` 前缀,与工具错误观测同一形状,模型可据此
-    改参数重试;未知 id 会列出已知 id 清单。
+    改参数重试;未知 id 会列出已知 id 清单(history 与产物仓合并)。
 
     ``redactor`` 是注册表上的出境脱敏口(鸭子类型 ``redact_tool_result``);
-    传入时窗口切的是**脱敏后的模型侧文本**(见 ``_model_side_text``),
-    offset/字符数与截断标记同源;脱敏失败 → 整条扣留,绝不回落原文。
-    ``None`` 时切历史原文,逐字节保持未装配部署的行为。
+    只在**回落 history** 时生效:history 按审计纪律存脱敏前原文,窗口切
+    的是重放脱敏后的模型侧文本(见 ``_model_side_text``),脱敏失败 →
+    整条扣留,绝不回落原文。产物仓命中时**不再重放**:落盘的是截断前
+    的模型侧全文(已过同一脱敏口与隔离核),重放会二次改写、offset 与
+    截断标记错位。``redactor=None`` 时 history 路径切原文,逐字节保持
+    未装配部署的行为。
+
+    ``artifacts`` 是 run 级产物仓(鸭子类型 ``get(id) -> str | None``);
+    读失败/坏文件一律当 miss 回落 history——回读是锦上添花,产物仓坏
+    不能把本来读得到的中段变成错误。
     """
     cid = str(tool_call_id or "").strip()
     if not cid:
@@ -305,24 +326,44 @@ def read_tool_output(
         return "[ERR:READ_ARGS] limit must be a positive integer"
     lim = min(lim, READ_MAX_LIMIT)
 
-    entry = next(
-        (e for e in history if str(e.get("tool_call_id") or "") == cid), None,
-    )
-    if entry is None:
-        known: list[str] = []
-        for e in history:
-            kid = str(e.get("tool_call_id") or "")
-            if kid and kid not in known:
-                known.append(kid)
-        listing = ",".join(known[:8]) if known else "(no tool outputs recorded yet)"
-        return (
-            f"[ERR:READ_UNKNOWN] no tool output with tool_call_id={cid!r}; "
-            f"known ids: {listing}"
-        )
+    # 产物仓优先:句柄寻址不依赖本轮内存 history(重启/子代理仍可读)。
+    # 已经脱敏/隔离的模型侧文本直接切,不重放 redactor(见 docstring)。
+    text: str | None = None
+    if artifacts is not None:
+        try:
+            text = artifacts.get(cid)
+        except Exception:  # noqa: BLE001 —— 产物仓坏 → 回落 history
+            text = None
 
-    text = _model_side_text(entry, redactor)
     if text is None:
-        return READ_WITHHELD_OBSERVATION
+        entry = next(
+            (e for e in history if str(e.get("tool_call_id") or "") == cid), None,
+        )
+        if entry is None:
+            known: list[str] = []
+            for e in history:
+                kid = str(e.get("tool_call_id") or "")
+                if kid and kid not in known:
+                    known.append(kid)
+            if artifacts is not None:
+                try:
+                    for meta in artifacts.list():
+                        aid = str(getattr(meta, "artifact_id", "") or "")
+                        if aid and aid not in known:
+                            known.append(aid)
+                except Exception:  # noqa: BLE001 —— 清单尽力而为
+                    pass
+            listing = (
+                ",".join(known[:8]) if known
+                else "(no tool outputs recorded yet)"
+            )
+            return (
+                f"[ERR:READ_UNKNOWN] no tool output with tool_call_id={cid!r}; "
+                f"known ids: {listing}"
+            )
+        text = _model_side_text(entry, redactor)
+        if text is None:
+            return READ_WITHHELD_OBSERVATION
     n = len(text)
     if n == 0:
         return f"[read {cid} chars 0:0 of 0]\n(empty observation)"
