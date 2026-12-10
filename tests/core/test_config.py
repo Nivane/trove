@@ -412,11 +412,13 @@ def test_retention_config_from_yaml(tmp_path):
         "    max_sessions_per_user: 0\n"
         "    active_grace_min: 5\n"
         "    sweep_interval_hours: 6\n"
+        "    artifact_retention_days: 7\n"
     )
     cfg = ConfigLoader.load_agent_config(str(yml))
     assert cfg.retention.max_sessions_per_user == 0
     assert cfg.retention.active_grace_min == 5
     assert cfg.retention.sweep_interval_hours == 6
+    assert cfg.retention.artifact_retention_days == 7
     assert cfg.retention.max_checkpoints_per_thread == 50  # 未写 → 默认
 
 

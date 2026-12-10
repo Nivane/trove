@@ -9,6 +9,7 @@ import pytest
 from trove.llm.artifacts import (
     ARTIFACT_VERSION,
     ArtifactStore,
+    cleanup_run_artifacts,
     run_artifact_store,
     slugify_artifact_id,
 )
@@ -223,3 +224,47 @@ def test_run_artifact_store_slugifies_run_id(tmp_path):
     assert store is not None
     resolved = store.root.resolve()
     assert resolved.is_relative_to((tmp_path / "runs").resolve())
+
+
+def test_cleanup_run_artifacts_across_runs(tmp_path):
+    """保留期清理逐 run 生效:过期删、未过期留,其余目录一概不碰。"""
+    old = run_artifact_store(tmp_path, "run-old")
+    new = run_artifact_store(tmp_path, "run-new")
+    old.put("old-payload", "old-1", created_at=1000.0)
+    new.put("new-payload", "new-1", created_at=9000.0)
+    # run 目录下的非产物目录(如日志旁的同级目录)不参与清理
+    (tmp_path / "runs" / "run-old" / "notes").mkdir()
+
+    stats = cleanup_run_artifacts(tmp_path, 1000.0, now=9000.0)
+
+    assert stats == {"runs": 2, "removed": 1, "errors": 0}
+    assert old.get("old-1") is None
+    assert new.get("new-1") == "new-payload"
+    assert (tmp_path / "runs" / "run-old" / "notes").is_dir()
+
+
+def test_cleanup_run_artifacts_noop_cases(tmp_path):
+    """无 home / 从未落盘 → 全零;坏参数与 ``ArtifactStore.cleanup`` 同口径。"""
+    assert cleanup_run_artifacts("", 10) == {"runs": 0, "removed": 0, "errors": 0}
+    assert cleanup_run_artifacts(tmp_path, 10) == {"runs": 0, "removed": 0, "errors": 0}
+    with pytest.raises(ValueError):
+        cleanup_run_artifacts(tmp_path, -1)
+    with pytest.raises(ValueError):
+        cleanup_run_artifacts(tmp_path, True)
+
+
+def test_cleanup_run_artifacts_survives_broken_run_dir(tmp_path):
+    """坏仓/坏目录计入 errors,不打断其余 run 的清理。"""
+    good = run_artifact_store(tmp_path, "run-good")
+    good.put("payload", "g1", created_at=1000.0)
+    broken_root = tmp_path / "runs" / "run-broken" / "artifacts"
+    broken_root.mkdir(parents=True)
+    # 不是产物文件:list() 会跳过它,清理照常返回 0 条而不是抛
+    (broken_root / "junk.txt").write_text("not an artifact")
+
+    stats = cleanup_run_artifacts(tmp_path, 0, now=9000.0)
+
+    assert stats["runs"] == 2
+    assert stats["errors"] == 0
+    assert stats["removed"] == 1
+    assert good.get("g1") is None

@@ -56,6 +56,8 @@ SETTINGS_SCHEMA: dict[str, tuple[str, str, Any]] = {
     "retention.sweep_interval_hours": ("retention.sweep_interval_hours", "int", 0),
     # 请求记录保留天数;0 = 永久(证据不因默认值悄悄消失)
     "retention.run_record_retention_days": ("retention.run_record_retention_days", "int", 0),
+    # 工具产物仓保留天数;0 = 永久
+    "retention.artifact_retention_days": ("retention.artifact_retention_days", "int", 0),
     # Results (范例:答案表格展示行数 / 查询结果行数上限)
     "app.result_display_rows": ("result_display_rows", "range", (1, 500)),
     "app.result_max_rows": ("result_max_rows", "range", (1, 50000)),

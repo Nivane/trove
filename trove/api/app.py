@@ -37,6 +37,7 @@ from trove.api.routers import (
 from trove.core.clock import iso_utc, utc_now
 from trove.core.errors import DatasourceError, SessionError
 from trove.core.logging import get_logger
+from trove.llm.artifacts import cleanup_run_artifacts
 from trove.services.kb.governance import ExampleCertificationError
 from trove.services.kb.service import ExamplesFileUnreadable
 from trove.core.metrics import (
@@ -124,6 +125,31 @@ async def _purge_run_records(app: FastAPI) -> None:
                         purged.get("runs", 0), purged.get("events", 0))
     except Exception as e:
         logger.warning("[run_records] retention failed: %s", e)
+
+
+async def _purge_artifacts(app: FastAPI) -> None:
+    """Tool-artifact retention — off at ``artifact_retention_days <= 0``.
+
+    产物仓在 ``{home}/runs/*/artifacts`` 下逐 run 扫描(``cleanup_run_artifacts``);
+    文件系统 IO 与 sweep 的事件循环隔开(``to_thread``)。过期产物被删后
+    ``read_tool_output`` 的句柄回落 ``tool_history`` / 报未知句柄——回读是
+    便利面,不是证据面,过期清理由保留期决定。缺 home(嵌入/测试)或清理
+    失败一律静默跳过,绝不打断其余 sweep 腿。
+    """
+    config = getattr(app.state, "config", None)
+    days = getattr(getattr(config, "retention", None), "artifact_retention_days", 0)
+    home = getattr(config, "home", None)
+    if not isinstance(days, int) or days <= 0 or not home:
+        return
+    try:
+        stats = await asyncio.to_thread(
+            cleanup_run_artifacts, home, days * 86400)
+        if stats.get("removed"):
+            logger.info(
+                "[artifacts] retention: removed %d artifact(s) across %d run(s)",
+                stats["removed"], stats["runs"])
+    except Exception as e:
+        logger.warning("[artifacts] retention failed: %s", e)
 
 
 async def _expire_actions(app: FastAPI) -> None:
@@ -279,6 +305,7 @@ async def _periodic_sweep(app: FastAPI) -> None:
         await _purge_auth(app)
         await _purge_verdicts(app)
         await _purge_run_records(app)
+        await _purge_artifacts(app)
         await _expire_actions(app)
         await _measure_outcomes(app)
 

@@ -288,6 +288,17 @@ class TestRunRecordSettings:
         _, errors = validate_values({"retention.run_record_retention_days": "-1"})
         assert errors == ["retention.run_record_retention_days must be >= 0"]
 
+    def test_artifact_retention_default_and_override(self):
+        """产物仓保留期:默认 30 天,管理端可改,0 = 永久。"""
+        config = AgentConfig()
+        assert config.retention.artifact_retention_days == 30
+        coerced, errors = validate_values(
+            {"retention.artifact_retention_days": "0"})
+        assert errors == []
+        assert coerced["retention.artifact_retention_days"] == 0
+        apply_overrides(config, {"retention.artifact_retention_days": 7})
+        assert config.retention.artifact_retention_days == 7
+
     def test_apply_and_read_back(self):
         config = AgentConfig()
         apply_overrides(config, {
