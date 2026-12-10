@@ -272,3 +272,37 @@ def run_artifact_store(home: Any, run_id: Any) -> ArtifactStore | None:
     if not slug or not base:
         return None
     return ArtifactStore(Path(base).expanduser() / "runs" / slug / "artifacts")
+
+
+def cleanup_run_artifacts(
+    home: Any, older_than_s: float, now: float | None = None
+) -> dict[str, int]:
+    """对 ``{home}/runs/*/artifacts`` 下所有 run 的产物仓执行保留期清理。
+
+    保留期由调用方(周期性 sweep 的 ``retention.artifact_retention_days``)
+    给,本函数不发明默认值;``home`` 缺失 = 无仓可清,返回全零而不是报错
+    (清理腿是 best-effort,坏仓/坏目录计入 ``errors`` 不打断其余 run)。
+    返回 ``{"runs": 扫描的仓数, "removed": 删除条数, "errors": 出错仓数}``。
+    """
+    if isinstance(older_than_s, bool) or not isinstance(older_than_s, (int, float)):
+        raise ValueError(f"invalid older_than_s: {older_than_s!r}")
+    if older_than_s < 0:
+        raise ValueError(f"invalid older_than_s: {older_than_s!r}")
+    base = str(home or "").strip()
+    stats = {"runs": 0, "removed": 0, "errors": 0}
+    if not base:
+        return stats
+    try:
+        dirs = sorted(
+            p for p in (Path(base).expanduser() / "runs").glob("*/artifacts")
+            if p.is_dir()
+        )
+    except OSError:
+        return stats
+    for root in dirs:
+        stats["runs"] += 1
+        try:
+            stats["removed"] += ArtifactStore(root).cleanup(older_than_s, now=now)
+        except OSError:
+            stats["errors"] += 1
+    return stats

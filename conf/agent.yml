@@ -136,6 +136,9 @@ agent:
     sweep_interval_hours: 24
     # 请求记录保留天数;0 = 永久保留。挂同一 periodic sweep,按 started_at 清理。
     run_record_retention_days: 30
+    # run 级工具产物仓({home}/runs/<run>/artifacts)保留天数;0 = 永久保留。
+    # read_tool_output 回读的全文;按 created_at 清理,挂同一 periodic sweep。
+    artifact_retention_days: 30
   # 定时任务调度 tick 轮询间隔(秒);serve 内置后台 tick 执行到期 job。
   # <=0 = 关闭内置调度(此时需另起 `trove-cli schedule --daemon`)。注意:
   # 内置 tick 与 CLI daemon 二选一,别同时跑(会双跑到期 job)。

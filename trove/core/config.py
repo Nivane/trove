@@ -82,6 +82,10 @@ class RetentionConfig:
     sweep_interval_hours: int = 24  # 周期清理间隔;<=0 = 关闭周期清理
     # 请求记录保留天数;0 = 永久保留(证据不因默认值悄悄消失)。
     run_record_retention_days: int = 30
+    # run 级工具产物仓({home}/runs/<run>/artifacts)保留天数;0 = 永久保留。
+    # 与 run 记录同一时钟、独立旋钮:产物是给 read_tool_output 回读的全文,
+    # 体积远大于记录行,按 created_at 清理。挂同一 periodic sweep。
+    artifact_retention_days: int = 30
 
 
 @dataclass
@@ -773,6 +777,8 @@ class ConfigLoader:
             sweep_interval_hours=int(retention_raw.get("sweep_interval_hours", 24)),
             run_record_retention_days=max(
                 0, int(retention_raw.get("run_record_retention_days", 30))),
+            artifact_retention_days=max(
+                0, int(retention_raw.get("artifact_retention_days", 30))),
         )
 
         # Parse memory subsystem
