@@ -165,6 +165,7 @@ FROZEN_SETTINGS: dict[str, tuple[str, str, object]] = {
     "retention.max_checkpoints_per_thread": ("retention.max_checkpoints_per_thread", "int", 0),
     "retention.sweep_interval_hours": ("retention.sweep_interval_hours", "int", 0),
     "retention.run_record_retention_days": ("retention.run_record_retention_days", "int", 0),
+    "retention.artifact_retention_days": ("retention.artifact_retention_days", "int", 0),
     "app.result_display_rows": ("result_display_rows", "range", (1, 500)),
     "app.result_max_rows": ("result_max_rows", "range", (1, 50000)),
     "app.api_rate_per_minute": ("api_rate_per_minute", "range", (0, 1000)),

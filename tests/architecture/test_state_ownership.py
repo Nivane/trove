@@ -57,6 +57,9 @@ STORE_CLASSES: dict[str, str] = {
     "trove.services.kb.backends.dense.VectorStore": "protocol",
     "trove.services.kb.init_tasks.InitTaskStore": "in_memory",
     "trove.services.kb.ledger.AssetLedger": "unwired",
+    # 派生副本:run 级工具产物仓是 tool_history/run record 的可清理副本,
+    # 不是新的权威写入面(保留期外删掉不影响证据面)。
+    "trove.llm.artifacts.ArtifactStore": "derived",
     "trove.services.lineage.service.LineageService": "durable",
     "trove.services.memory.episode.EpisodeStore": "durable",
     "trove.services.memory.preferences.PreferenceStore": "durable",
