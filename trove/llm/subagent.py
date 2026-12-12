@@ -43,6 +43,9 @@ TASK_KIND_NOTES: dict[str, str] = {
 
 TASK_ARGS_ERROR = "[ERR:TASK_ARGS]"
 TASK_FAILED_ERROR = "[ERR:TASK_FAILED]"
+#: 子代理被预算护栏截停且拿不出报告(与「失败」分因:这不是执行错,
+#: 是调研没做完——主模型该换更小的委派或自己取数)。
+TASK_BUDGET_ERROR = "[ERR:TASK_BUDGET]"
 
 
 class TaskArgsError(ValueError):
