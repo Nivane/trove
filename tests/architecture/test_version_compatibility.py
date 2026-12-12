@@ -648,6 +648,11 @@ UNWIRED_VERSIONED_STORES: frozenset[str] = frozenset({
 
 UNVERSIONED_STORES: tuple[UnversionedStore, ...] = (
     UnversionedStore(
+        "trove/llm/artifacts.py",
+        "run 级产物仓是 tool_history 的可清理派生副本;每个产物文件头自带 "
+        "version(ARTIFACT_VERSION),读侧对更新版本降级为不可读,无独立"
+        "迁移版本行——归 derived 侧而非迁移框架"),
+    UnversionedStore(
         "trove/services/admin_settings/store.py",
         "设置面键值表,无 schema 版本行;计划接入迁移框架(本批不实现)"),
     UnversionedStore(
