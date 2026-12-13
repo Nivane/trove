@@ -7,6 +7,7 @@ import pytest
 from trove.llm.agent_loop import ToolRegistry
 from trove.llm.subagent import (
     TASK_BUDGET_ERROR,
+    TASK_KINDS,
     TASK_TOOL,
     TaskRequest,
     register_task_tool,
@@ -15,6 +16,7 @@ from trove.llm.subagent_runner import (
     MAX_SUBAGENT_DEPTH,
     MAX_SUBAGENT_REPORT_CHARS,
     SUBAGENT_SYSTEM,
+    SUBAGENT_SYSTEMS,
     SUBAGENT_TOOLS,
     SubagentBudget,
     SubagentError,
@@ -48,21 +50,41 @@ def _parent_registry(
         egress_redactor=egress_redactor,
         artifact_store=artifact_store,
     )
-    parent.register("lookup_schema", _schema_tool, description="schema")
-    parent.register("search_values", _schema_tool, description="values")
-    parent.register("probe_query", _schema_tool, description="probe")
+    for name in (
+        "lookup_schema",
+        "search_values",
+        "probe_query",
+        "validate_sql",
+        "check_result",
+        "explain_plan",
+    ):
+        parent.register(name, _schema_tool, description=name)
     return parent
+
+
+# ── 闭集契约:每个 kind 都有工具闭集与专属 system 提示 ─────────
+
+
+def test_every_task_kind_has_closed_tools_and_system():
+    # 协议层(2a)与 runner 层(2b/2c)的闭集必须同步:新增 kind 漏配任何
+    # 一侧都会在这里红,而不是运行时才「空手子代理」。
+    assert set(SUBAGENT_TOOLS) == set(TASK_KINDS)
+    assert set(SUBAGENT_SYSTEMS) == set(TASK_KINDS)
+    for kind, tools in SUBAGENT_TOOLS.items():
+        assert tools, f"{kind} needs at least one read-only tool"
+        assert TASK_TOOL not in tools, f"{kind} must not delegate recursively"
 
 
 # ── 深度 1:子注册表是只读工具闭集,构造上拿不到 task ──────────
 
 
-def test_child_registry_copies_only_closed_readonly_tools():
+@pytest.mark.parametrize("kind", sorted(SUBAGENT_TOOLS))
+def test_child_registry_copies_only_closed_readonly_tools(kind):
     parent = _parent_registry()
-    child = build_subagent_registry(parent, "schema_explore")
+    child = build_subagent_registry(parent, kind)
     names = {d["function"]["name"] for d in child.defs()}
-    # 闭集恰为 SUBAGENT_TOOLS + finish;probe_query 不在许可表里
-    assert names == set(SUBAGENT_TOOLS["schema_explore"]) | {"finish"}
+    # 闭集恰为 SUBAGENT_TOOLS + finish;闭集外的工具一律不可见
+    assert names == set(SUBAGENT_TOOLS[kind]) | {"finish"}
 
 
 def test_child_registry_never_exposes_task_even_if_parent_registers_it():
@@ -88,11 +110,12 @@ def test_child_registry_shares_security_surface():
     assert child.spec("lookup_schema").roles == parent.spec("lookup_schema").roles
 
 
-def test_child_registry_without_readonly_tools_raises():
+@pytest.mark.parametrize("kind", sorted(SUBAGENT_TOOLS))
+def test_child_registry_without_readonly_tools_raises(kind):
     empty = ToolRegistry()
     with pytest.raises(SubagentError) as excinfo:
-        build_subagent_registry(empty, "schema_explore")
-    assert "schema_explore" in str(excinfo.value)
+        build_subagent_registry(empty, kind)
+    assert kind in str(excinfo.value)
 
 
 # ── 独立上下文:只看到自己的 system + instruction ────────────
@@ -132,6 +155,29 @@ async def test_run_subagent_rejects_depth_beyond_limit():
             depth=MAX_SUBAGENT_DEPTH,
         )
     assert "depth" in str(excinfo.value)
+
+
+@pytest.mark.parametrize("kind", sorted(SUBAGENT_SYSTEMS))
+async def test_run_subagent_uses_kind_specific_system_prompt(kind):
+    # 拿「schema 侦察」的提示去调试 SQL 会引导错方向:每个 kind 有各自的
+    # 职责提示,且调用方显式传 system 时仍然优先。
+    llm = _LLM([
+        {"content": None, "tool_calls": [
+            {"id": "f1", "name": "finish", "arguments": '{"answer": "ok"}'},
+        ]},
+    ])
+    await run_subagent(
+        TaskRequest(kind=kind, instruction="x"),
+        llm=llm,
+        model="m",
+        parent_registry=_parent_registry(),
+    )
+    assert llm.calls[0]["messages"][0] == {
+        "role": "system",
+        "content": SUBAGENT_SYSTEMS[kind],
+    }
+    # schema_explore 的历史名保留为同一份提示(向后兼容)
+    assert SUBAGENT_SYSTEMS["schema_explore"] is SUBAGENT_SYSTEM
 
 
 # ── 预算:护栏命中是可分辨的 [ERR:TASK_BUDGET],不是空报告 ──────

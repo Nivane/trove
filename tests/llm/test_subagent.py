@@ -37,7 +37,12 @@ def test_tool_def_exposes_closed_kind_enum():
     assert fn["parameters"]["additionalProperties"] is False
     assert set(TASK_KIND_NOTES) == set(TASK_KINDS)
     # 闭集现状冻结:扩集合必须同时补 runner 语义与测试
-    assert TASK_KINDS == ("schema_explore",)
+    assert TASK_KINDS == (
+        "schema_explore",
+        "value_probe",
+        "sql_debug",
+        "plan_check",
+    )
 
 
 def test_tool_def_description_names_do_not_write_boundary():
@@ -54,6 +59,12 @@ def test_parse_happy_payload_strips_instruction():
         {"kind": "schema_explore", "instruction": "  find loan joins  "}
     )
     assert request == TaskRequest(kind="schema_explore", instruction="find loan joins")
+
+
+def test_parse_accepts_every_closed_kind():
+    for kind in TASK_KINDS:
+        request = parse_task_arguments({"kind": kind, "instruction": "x"})
+        assert request.kind == kind
 
 
 def test_parse_rejects_unknown_kind_with_candidates():

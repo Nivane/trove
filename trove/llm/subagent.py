@@ -22,9 +22,15 @@ from typing import Any
 #: 工具名(模型侧可见)。
 TASK_TOOL = "task"
 
-#: 闭集候选。新增 kind 必须同时补它的 runner 语义与测试——模型给出
-#: 集合外的 kind 一律拒绝,不做「尽力理解」。
-TASK_KINDS: tuple[str, ...] = ("schema_explore",)
+#: 闭集候选。新增 kind 必须同时补它的 runner 语义(`SUBAGENT_TOOLS` /
+#: `SUBAGENT_SYSTEMS`)与测试——模型给出集合外的 kind 一律拒绝,不做
+#: 「尽力理解」。四个 kind 都是只读调研:主代理保留写 SQL/定稿的权力。
+TASK_KINDS: tuple[str, ...] = (
+    "schema_explore",
+    "value_probe",
+    "sql_debug",
+    "plan_check",
+)
 
 #: 子任务指令的字符上限:委派指令是要被完整执行的规格,不是观测,
 #: 超长指令只说明调用方在把上下文倾倒进来(应由 KB/产物仓承载)。
@@ -36,6 +42,22 @@ TASK_KIND_NOTES: dict[str, str] = {
         "Read-only schema reconnaissance: locate the tables/columns relevant "
         "to the instruction and report the joins/keys you can confirm. "
         "Never writes, never runs the user's final query."
+    ),
+    "value_probe": (
+        "Read-only value reconnaissance: confirm the exact stored form of "
+        "filter values (spelling, case, abbreviations, dirty values) against "
+        "real data. Never writes, never runs the user's final query."
+    ),
+    "sql_debug": (
+        "Read-only SQL debugging: validate a failing or suspicious SQL, "
+        "probe its actual result shape/row count, and report the root cause "
+        "plus the smallest fix. Never writes, never delivers the answer."
+    ),
+    "plan_check": (
+        "Read-only plan feasibility check: confirm referenced tables/columns "
+        "and inspect the execution plan of a candidate SQL, reporting only "
+        "blocking issues you can prove. Never writes, never runs the final "
+        "query."
     ),
 }
 
@@ -121,8 +143,10 @@ def task_tool_def() -> dict[str, Any]:
             "description": (
                 "Delegate one bounded, read-only investigation to a subagent "
                 "with its own fresh context, then get a short report back. "
-                "Use when: answering needs schema reconnaissance before you "
-                "can write SQL, and you can state the question precisely. "
+                "Use when: answering needs schema reconnaissance, exact "
+                "filter-value confirmation, debugging of a wrong/failing "
+                "draft, or an execution-plan feasibility check — and you can "
+                "state the question precisely. "
                 "Do NOT use for: writing/executing the final SQL (you do "
                 "that), open-ended exploration, or anything that writes. "
                 f"Closed kinds — {notes} "

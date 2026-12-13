@@ -40,16 +40,22 @@ logger = get_logger(__name__)
 MAX_SUBAGENT_DEPTH = 1
 
 #: 每个 kind 允许子代理使用的**只读**工具(MUST be a closed set)。
-#: 名字对应 ``build_sql_registry`` 里的 catalog 工具;父注册表没有的
-#: (simple 档不挂 catalog)按缺省跳过。
+#: 名字对应 ``build_sql_registry`` 里的工具;父注册表没有的(比如 simple
+#: 档不挂 catalog、没接 connectors 时没有 probe/check)按缺省跳过。
+#: 闭集按 kind 由窄到宽:调研不需要执行,调试才需要观测与规则判定。
 SUBAGENT_TOOLS: dict[str, tuple[str, ...]] = {
     "schema_explore": ("lookup_schema", "search_values"),
+    "value_probe": ("search_values",),
+    "sql_debug": ("validate_sql", "probe_query", "check_result"),
+    "plan_check": ("lookup_schema", "validate_sql", "explain_plan"),
 }
 
 #: 子代理报告长度上限(注入主上下文前有界;完整观测仍可经产物仓回读)。
 MAX_SUBAGENT_REPORT_CHARS = 1200
 
 #: 子代理 system 提示(英文与代码技能同惯例;instruction 语言决定回文语言)。
+#: 每个 kind 的职责不同——拿 schema 侦察的提示去调试 SQL 会引导错方向,
+#: 所以按 kind 各给一份,未登记的 kind 回退到通用(历史)提示。
 SUBAGENT_SYSTEM = (
     "You are a read-only schema reconnaissance subagent inside a SQL data "
     "agent. You cannot see the caller's conversation — the instruction is "
@@ -61,6 +67,47 @@ SUBAGENT_SYSTEM = (
     "paste raw tool output; state findings. Reply in the language of the "
     "instruction."
 )
+
+SUBAGENT_SYSTEMS: dict[str, str] = {
+    "schema_explore": SUBAGENT_SYSTEM,
+    "value_probe": (
+        "You are a read-only value reconnaissance subagent inside a SQL data "
+        "agent. You cannot see the caller's conversation — the instruction "
+        "is your only context, so work strictly within it. Use search_values "
+        "to confirm the exact stored forms of the values named in the "
+        "instruction (spelling, case, abbreviations; scan the whole table "
+        "when the column is unknown). Never write or modify data and never "
+        "execute the final analytical query. When you are done, call finish "
+        "with a compact report: the confirmed stored form per column and "
+        "anything you could not confirm. Reply in the language of the "
+        "instruction."
+    ),
+    "sql_debug": (
+        "You are a read-only SQL debugging subagent inside a SQL data agent. "
+        "You cannot see the caller's conversation — the instruction is your "
+        "only context, so work strictly within it. Use validate_sql for "
+        "syntax/semantic warnings, probe_query to observe the actual result "
+        "shape and row count, and check_result for the deterministic rule "
+        "verdict. Diagnose why the SQL fails or looks wrong — do not present "
+        "a rewritten query as the answer, and never write or modify data. "
+        "When you are done, call finish with a compact report: the root "
+        "cause, the evidence you observed, and the smallest fix you would "
+        "suggest. Reply in the language of the instruction."
+    ),
+    "plan_check": (
+        "You are a read-only query-plan check subagent inside a SQL data "
+        "agent. You cannot see the caller's conversation — the instruction "
+        "is your only context, so work strictly within it. Use lookup_schema "
+        "to confirm referenced tables/columns, validate_sql to confirm the "
+        "SQL parses, and explain_plan to inspect the execution plan "
+        "(read-only, no row data). Report only issues you can prove with the "
+        "tools — no speculation. Never write or modify data and never "
+        "execute the final analytical query. When you are done, call finish "
+        "with a compact report: confirmed issues (unknown columns, "
+        "suspicious joins, pruned tables) and anything you could not "
+        "confirm. Reply in the language of the instruction."
+    ),
+}
 
 
 class SubagentError(RuntimeError):
@@ -156,7 +203,7 @@ async def run_subagent(
     result = await run_agent_loop(
         llm,
         model,
-        system or SUBAGENT_SYSTEM,
+        system or SUBAGENT_SYSTEMS.get(request.kind, SUBAGENT_SYSTEM),
         request.instruction,
         registry=registry,
         max_rounds=budget.max_rounds,
