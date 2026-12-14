@@ -21,6 +21,7 @@ from langgraph.graph.state import CompiledStateGraph
 from trove.core.config import AgentConfig
 from trove.core.logging import get_logger
 from trove.llm.agent_loop import run_agent_loop
+from trove.llm.subagent_runner import maybe_register_task_tool
 from trove.llm.token_calibration import factor as token_calibration_factor
 from trove.llm.token_calibration import record as record_token_calibration
 from trove.prompts import render
@@ -1090,6 +1091,23 @@ def make_gen_generate(
             model = (
                 services.config.model_for_node("gen_sql", complexity)
                 if services.config else "openai/gpt-4o"
+            )
+            # P2 受控子代理:配置开关显式打开时才挂闭集 task 工具(默认关,
+            # 未打开时注册表逐字节保持旧样)。这里只出现在 standard/complex
+            # ——simple 档本来就不建 agentic 注册表,委派不出现是可解释的
+            # 分档,不是静默失败。
+            subagent_conf = getattr(services.config, "subagent", None)
+            maybe_register_task_tool(
+                registry,
+                enabled=bool(subagent_conf and subagent_conf.enabled),
+                llm=services.llm,
+                model=model,
+                roles=state.tool_roles or None,
+                metadata={
+                    "node": "gen_sql_task",
+                    "session_id": state.session_id,
+                    "run_id": state.run_id,
+                },
             )
             result = None
             try:

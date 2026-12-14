@@ -32,6 +32,7 @@ from trove.llm.subagent import (
     TASK_TOOL,
     TaskRequest,
     TaskRunner,
+    register_task_tool,
 )
 
 logger = get_logger(__name__)
@@ -251,3 +252,34 @@ def make_subagent_runner(
         )
 
     return _runner
+
+
+def maybe_register_task_tool(
+    registry: ToolRegistry,
+    *,
+    enabled: bool,
+    llm: Any,
+    model: str,
+    roles: list[str] | None = None,
+    metadata: dict[str, Any] | None = None,
+) -> bool:
+    """生产接线:显式打开且网关可用时才注册 ``task``,返回是否注册。
+
+    委派会放大 LLM 调用量(一次 ``task`` = 一次完整子循环),所以开关
+    缺省关闭;未打开 / 无网关时**注册表逐字节保持旧样**(不注册、不报错)
+    ——测试与嵌入环境零行为变化。工具定义走普通注册(非懒),装配 dump
+    因此如实记下这一轮备了委派能力。
+    """
+    if not enabled or llm is None:
+        return False
+    register_task_tool(
+        registry,
+        make_subagent_runner(
+            llm=llm,
+            model=model,
+            parent_registry=registry,
+            metadata=metadata,
+        ),
+        roles=roles,
+    )
+    return True
