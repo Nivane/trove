@@ -459,6 +459,24 @@ class ExtensionsConfig:
 
 
 @dataclass
+class SubagentConfig:
+    """受控子代理委派(``agent.subagent.*``,默认**关闭**)。
+
+    ``enabled`` 缺省 False:打开后 gen_sql 的 agentic 注册表在
+    standard/complex 档挂上闭集 ``task`` 工具,主代理可把只读调研
+    (schema_explore / value_probe / sql_debug / plan_check)委派给独立
+    上下文的子代理。委派会放大 LLM 调用量(一次 ``task`` = 一次完整
+    子循环),所以必须显式打开;未打开时注册表逐字节保持旧样。
+
+    预算护栏(轮数/墙钟/token)走 ``SubagentBudget`` 的模块缺省,
+    不在这里重复配置——先只开放「开/关」一个旋钮,避免配置面先于
+    真实需求膨胀。
+    """
+
+    enabled: bool = False
+
+
+@dataclass
 class ChangesConfig:
     """语义变更评审配置（``agent.semantic_changes.*``，设计 §5.1/§8.4）。
 
@@ -581,6 +599,8 @@ class AgentConfig:
     # 扩展面治理:组织扩展(org skills / validator / 决策规则执行)总开关,
     # 默认开。见 ExtensionsConfig。
     extensions: ExtensionsConfig = field(default_factory=ExtensionsConfig)
+    # 受控子代理委派:默认关闭。见 SubagentConfig。
+    subagent: SubagentConfig = field(default_factory=SubagentConfig)
     # 离线评测回归门配置(opt-in;默认不进 CI)。见 EvalConfig。
     eval: EvalConfig = field(default_factory=EvalConfig)
     # 执行前授权门:表级判定的档位 + 是否要求主体。见 AuthzConfig(默认 warn)。
@@ -981,6 +1001,17 @@ class ConfigLoader:
             org_extensions_enabled=bool(
                 ext_raw.get("org_extensions_enabled", True)),
         )
+        # 受控子代理委派。顶层与 ``agent:`` 内嵌两种写法都认。缺省 False,
+        # 与 dataclass 同口径:整段 subagent: 缺失时委派是**关**的 ——
+        # 一条会放大 LLM 调用量的链路,不能靠"配置不在"顺手打开。
+        subagent_raw = (
+            resolved.get("subagent", {})
+            or agent_section.get("subagent", {})
+            or {}
+        )
+        subagent_conf = SubagentConfig(
+            enabled=bool(subagent_raw.get("enabled", False)),
+        )
         masking_raw = resolved.get("masking", {}) or agent_section.get("masking", {}) or {}
         masking_conf = MaskingConfig(
             enabled=bool(masking_raw.get("enabled", True)),
@@ -1095,6 +1126,7 @@ class ConfigLoader:
             semantic_changes=changes_conf,
             action=action_conf,
             extensions=extensions_conf,
+            subagent=subagent_conf,
             eval=eval_conf,
             budget=budget_conf,
             authz=authz_conf,
