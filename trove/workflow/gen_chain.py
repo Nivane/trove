@@ -64,32 +64,13 @@ from trove.workflow.nodes.gen_sql import (
 )
 from trove.workflow.schema_budget import trim_schema
 from trove.workflow.state import GenSQLState, WorkflowState
+from trove.workflow.window_budget import (
+    COMPLEXITY_BUDGET_TOKENS,
+    SCHEMA_BUDGET_TOKENS,
+    tier_budget as _tier_budget,
+)
 
 logger = get_logger(__name__)
-
-# 复杂度档位预算：simple 瘦身 / standard 默认 / complex 放开。
-# 修正轮强制 standard（见 grade_complexity），档位只作用于首轮生成。
-COMPLEXITY_BUDGET_TOKENS = {"simple": 1500, "standard": 2500, "complex": 4000}
-# Schema 段（gen prompt 的稳定缓存前缀）自身的 token 上限：大库宽表下
-# 避免 schema 全量注入挤占窗口；被裁的表经 lookup_schema 工具懒加载。
-SCHEMA_BUDGET_TOKENS = {"simple": 900, "standard": 1800, "complex": 3500}
-
-
-def _tier_budget(
-    overrides: dict[str, int] | None,
-    defaults: dict[str, int],
-    tier: str,
-) -> int:
-    """复杂度档位预算：config 覆盖优先（未配置该档回落默认），否则默认常量。
-
-    overrides 来自 AgentConfig.context_budget_tokens / schema_budget_tokens
-    （可空），让 200k/1m 窗口下按模型窗口比例放大预算，而不是写死固定档位。
-    """
-    if overrides:
-        value = overrides.get(tier)
-        if value is not None and value > 0:
-            return int(value)
-    return defaults.get(tier, defaults["standard"])
 
 
 def generation_temperature(retry_count: int) -> float:

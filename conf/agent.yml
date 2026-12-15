@@ -95,6 +95,11 @@ agent:
   # 大窗口用起来(历史/多轮/schema 全量才是大窗口的主战场),请谨慎。
   # context_budget_tokens: {simple: 1500, standard: 2500, complex: 8000}
   # schema_budget_tokens: {simple: 900, standard: 1800, complex: 6000}
+  # 模型上下文窗口元数据覆盖(模型 id/裸名 → token 数):内置常见模型表见
+  # workflow/window_budget.py,此处只补内置表没有或与部署实际不符的模型;
+  # 未知模型保守按 32000。空 = 全走内置表+默认。
+  # model_context_lengths:
+  #   deepseek/deepseek-chat: 64000
   # API 限流(进程内,按 user;0 = 关闭):每分钟请求数 / 每日请求配额。
   # 防单用户耗尽 LLM 成本;管理端设置页可热更新,即时生效。
   # api_rate_per_minute: 30
