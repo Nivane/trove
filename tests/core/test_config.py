@@ -153,6 +153,28 @@ class TestLoadAgentConfig:
         assert config.context_budget_tokens == {}
         assert config.schema_budget_tokens == {}
 
+    def test_model_context_lengths(self, tmp_path):
+        config_file = tmp_path / "agent.yml"
+        config_file.write_text(
+            "agent:\n"
+            "  target: openai/gpt-4o\n"
+            "  model_context_lengths:\n"
+            "    deepseek/deepseek-chat: 64000\n"
+            "    local-myllm: 131072\n"
+        )
+
+        config = ConfigLoader.load_agent_config(str(config_file))
+        assert config.model_context_lengths == {
+            "deepseek/deepseek-chat": 64000, "local-myllm": 131072,
+        }
+
+    def test_model_context_lengths_default_empty(self, tmp_path):
+        config_file = tmp_path / "agent.yml"
+        config_file.write_text("agent:\n  target: openai/gpt-4o\n")
+
+        config = ConfigLoader.load_agent_config(str(config_file))
+        assert config.model_context_lengths == {}
+
     def test_budget_loaded_from_yaml(self, tmp_path):
         config_file = tmp_path / "agent.yml"
         config_file.write_text(

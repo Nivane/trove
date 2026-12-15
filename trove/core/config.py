@@ -581,6 +581,10 @@ class AgentConfig:
     # 200k/1m 窗口下可按模型窗口比例放大,而不是写死固定档位。
     context_budget_tokens: dict[str, int] = field(default_factory=dict)
     schema_budget_tokens: dict[str, int] = field(default_factory=dict)
+    # 模型上下文窗口元数据覆盖(P3 窗口感知预算):模型 id(或裸名) → 窗口 token 数。
+    # 内置常见模型表在 trove/workflow/window_budget.py;此处只覆盖内置表里没有
+    # 或与部署实际不符的模型(自有网关/本地部署/量化版)。空 = 全走内置表+保守默认。
+    model_context_lengths: dict[str, int] = field(default_factory=dict)
     # 记忆子系统配置(统一 memory facade):情景记忆/自动示例/偏好提取/
     # 自动晋升/画像注入等渐进开关。见 trove.core.memory_config.MemoryConfig。
     memory: MemoryConfig = field(default_factory=MemoryConfig)
@@ -1117,6 +1121,10 @@ class ConfigLoader:
             schema_budget_tokens={
                 str(k): max(0, int(v))
                 for k, v in (agent_section.get("schema_budget_tokens", {}) or {}).items()
+            },
+            model_context_lengths={
+                str(k): max(0, int(v))
+                for k, v in (agent_section.get("model_context_lengths", {}) or {}).items()
             },
             memory=memory,
             attribution=attribution,
