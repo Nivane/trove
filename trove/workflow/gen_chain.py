@@ -66,8 +66,12 @@ from trove.workflow.schema_budget import trim_schema
 from trove.workflow.state import GenSQLState, WorkflowState
 from trove.workflow.window_budget import (
     COMPLEXITY_BUDGET_TOKENS,
+    CONTEXT_WINDOW_RATIO,
     SCHEMA_BUDGET_TOKENS,
-    tier_budget as _tier_budget,
+    SCHEMA_WINDOW_RATIO,
+    effective_tier_budget as _effective_tier_budget,
+    resolve_context_length,
+    tier_budget as _tier_budget,  # noqa: F401 — 旧 import 路径 re-export
 )
 
 logger = get_logger(__name__)
@@ -655,14 +659,28 @@ def make_gen_assemble(services: GraphServices):
         profile_text: str = ctx.get("profile") or ""
         example_hits: list[dict[str, Any]] = ctx["examples"] or []
 
+        # 选模与生成段同键(node_models.gen_sql → 复杂度分档;无配置回落
+        # 默认模型):窗口感知预算按同一模型解析 context_length,装配与生成
+        # 不看两个模型。未知模型走保守 32k 窗口折算占比上限。
+        config = services.config or AgentConfig()
+        model = (
+            services.config.model_for_node("gen_sql", complexity)
+            if services.config else "openai/gpt-4o"
+        )
+        context_length = resolve_context_length(
+            model, config.model_context_lengths,
+        )
         # Context budget: optional blocks filled by priority; within each
-        # block, items are selected by relevance score, all capped at a
-        # complexity-tiered token budget (simple 瘦身 / complex 放开).
-        # Usage reported for observability (what the model actually saw).
-        budget = _tier_budget(
-            (services.config or AgentConfig()).context_budget_tokens,
+        # block, items are selected by relevance score, capped at the smaller
+        # of the complexity-tiered token budget and the model-window ratio
+        # cap (window-aware). Usage reported for observability (what the model
+        # actually saw).
+        budget = _effective_tier_budget(
+            config.context_budget_tokens,
             COMPLEXITY_BUDGET_TOKENS,
             complexity,
+            context_length=context_length,
+            ratio=CONTEXT_WINDOW_RATIO,
         )
         # ref = 装配 dump 的来源标识(示例问题/规则原文/术语名…);取不到的
         # 回退到 key(位置标识),由 assemble_context 的明细统一处理。
@@ -775,12 +793,6 @@ def make_gen_assemble(services: GraphServices):
 
         # 估算校准:实测/估算比例(按 model+dialect 的 EMA)放大单条成本,
         # 把系统性的低估反馈进预算,避免真实 prompt 超窗。冷启动 = 1.0。
-        # 复杂度分档选模:simple/standard → model_fast,complex → target;
-        # node_models.gen_sql 配了则覆盖(与生成段同键,估算校准也同基准)。
-        model = (
-            services.config.model_for_node("gen_sql", complexity)
-            if services.config else "openai/gpt-4o"
-        )
         cal = token_calibration_factor(model, dialect)
 
         def _count(text: str) -> int:
@@ -849,12 +861,14 @@ def make_gen_assemble(services: GraphServices):
             ]
             history_trimmed = "\n".join(kept_texts)
 
-        # Schema 预算化:表块按信号裁剪到复杂度分档的 schema 上限,尾部
-        # 段(值提示/语义)始终保留;被裁的表经 lookup_schema 工具懒加载。
-        schema_budget = _tier_budget(
-            (services.config or AgentConfig()).schema_budget_tokens,
+        # Schema 预算化:表块按信号裁剪到复杂度分档与窗口占比上限的较小值,
+        # 尾部段(值提示/语义)始终保留;被裁的表经 lookup_schema 工具懒加载。
+        schema_budget = _effective_tier_budget(
+            config.schema_budget_tokens,
             SCHEMA_BUDGET_TOKENS,
             complexity,
+            context_length=context_length,
+            ratio=SCHEMA_WINDOW_RATIO,
         )
         # 被裁掉的表经 lookup_schema 工具懒加载——裁剪提示引用该工具,
         # 让模型在需要时取回完整 DDL(agent 始终可触达物理 schema)。

@@ -11,8 +11,8 @@
   覆盖仲裁 ``tier_budget`` 从 gen_chain 归拢到本模块做唯一权威（gen_chain 以
   原名 re-export，旧 import 路径与 monkeypatch 行为不变）。
 
-本片只提供输入与纯函数，不改现有预算行为；3b 再取「复杂度档 vs 窗口占比」
-的较小值接进 gen_chain。
+3b 起 ``effective_tier_budget`` 取「复杂度档 vs 窗口占比」较小值，gen_assemble
+已接线；未知模型按保守 32000 窗口折算占比上限。
 """
 
 from __future__ import annotations
@@ -158,3 +158,38 @@ def tier_budget(
         if value is not None and value > 0:
             return int(value)
     return defaults.get(tier, defaults["standard"])
+
+
+#: 窗口占比上限：可选上下文块预算不超过模型窗口的 10%，schema 段不超过 5%。
+#: 128k 窗口下上限（12.8k / 6.4k）高于内置档位 → 常见模型默认路径不变；
+#: 未知模型按保守 32k 窗口折算得 3200 / 1600，小窗口模型（如 gpt-4 8k →
+#: 819 / 409）被收紧，避免写死的复杂度档挤爆窗口。
+CONTEXT_WINDOW_RATIO = 0.10
+SCHEMA_WINDOW_RATIO = 0.05
+
+
+def window_ratio_cap(context_length: int, ratio: float) -> int:
+    """模型窗口按占比换算的 token 上限（至少 1）。
+
+    窗口非法（非正/非数）回落保守默认窗口；占比非法（非正/bool/非数）
+    不收紧（按整窗算上限，绝不返回 ≤0 的预算）。
+    """
+    window = _positive_int(context_length) or DEFAULT_CONTEXT_LENGTH
+    if isinstance(ratio, bool) or not isinstance(ratio, (int, float)) or ratio <= 0:
+        return window
+    return max(1, int(window * ratio))
+
+
+def effective_tier_budget(
+    overrides: dict[str, int] | None,
+    defaults: dict[str, int],
+    tier: str,
+    *,
+    context_length: int,
+    ratio: float,
+) -> int:
+    """取「复杂度档预算（含配置覆盖）」与「模型窗口占比上限」的较小值。"""
+    return min(
+        tier_budget(overrides, defaults, tier),
+        window_ratio_cap(context_length, ratio),
+    )
