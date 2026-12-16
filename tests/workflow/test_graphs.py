@@ -2538,6 +2538,40 @@ examples:
         await graphs["reflection"].ainvoke(make_state(history=history))
         assert "Conversation history" in llm.calls[1][-1]["content"]
 
+    async def test_window_ratio_caps_budget_for_small_model(
+        self, sqlite_registry, catalog, monkeypatch,
+    ):
+        """窗口感知预算:复杂度档预算与模型窗口占比上限取较小值。
+
+        simple 档内置 1500；把当前生成模型窗口覆写成 20 token → 占比上限
+        2 token（history 逐轮条目最小 4 token），history 被裁；同一配置换成
+        大窗口 → 档位预算生效，history 保留。
+        """
+        history = "user: 平均成绩是多少\nassistant: 85 分"
+        monkeypatch.setattr(gen_chain_module, "grade_complexity", lambda *a, **k: "simple")
+
+        cfg_small = AgentConfig(
+            target="mock/model",
+            model_context_lengths={"mock/model": 20},
+        )
+        llm = RecordingLLM(["query", VALID_SQL, "OK"])
+        graphs = build(make_services(llm, catalog, sqlite_registry, config=cfg_small))
+        final = await graphs["reflection"].ainvoke(make_state(history=history))
+        assert final["error"] == ""
+        assert "Conversation history" not in llm.calls[1][-1]["content"]
+        usage = {u["name"]: u for u in final["context_usage"]}
+        assert usage["history"]["included"] is False
+
+        cfg_big = AgentConfig(
+            target="mock/model",
+            model_context_lengths={"mock/model": 200_000},
+        )
+        llm2 = RecordingLLM(["query", VALID_SQL, "OK"])
+        graphs2 = build(make_services(llm2, catalog, sqlite_registry, config=cfg_big))
+        final2 = await graphs2["reflection"].ainvoke(make_state(history=history))
+        assert final2["error"] == ""
+        assert "Conversation history" in llm2.calls[1][-1]["content"]
+
     async def test_few_shots_trimmed_by_score_in_tight_budget(
         self, sqlite_registry, catalog, monkeypatch,
     ):

@@ -4,10 +4,14 @@ from trove.workflow import window_budget
 from trove.workflow.window_budget import (
     COMPLEXITY_BUDGET_TOKENS,
     COMPLEXITY_TIERS,
+    CONTEXT_WINDOW_RATIO,
     DEFAULT_CONTEXT_LENGTH,
     SCHEMA_BUDGET_TOKENS,
+    SCHEMA_WINDOW_RATIO,
+    effective_tier_budget,
     resolve_context_length,
     tier_budget,
+    window_ratio_cap,
 )
 
 
@@ -95,3 +99,60 @@ class TestComplexityTiers:
         assert gen_chain.SCHEMA_BUDGET_TOKENS is window_budget.SCHEMA_BUDGET_TOKENS
         assert gen_chain._tier_budget is tier_budget
         assert graphs.COMPLEXITY_BUDGET_TOKENS is window_budget.COMPLEXITY_BUDGET_TOKENS
+
+
+class TestWindowRatioBudget:
+    def test_ratio_caps_only_when_tighter(self):
+        # 128k 窗口：占比上限(12.8k / 6.4k)高于内置档位 → 复杂度档原样
+        assert effective_tier_budget(
+            None, COMPLEXITY_BUDGET_TOKENS, "complex",
+            context_length=128_000, ratio=CONTEXT_WINDOW_RATIO,
+        ) == 4000
+        assert effective_tier_budget(
+            None, SCHEMA_BUDGET_TOKENS, "complex",
+            context_length=128_000, ratio=SCHEMA_WINDOW_RATIO,
+        ) == 3500
+        # 8k 窗口(gpt-4)：窗口占比上限收紧到 819 / 409
+        assert effective_tier_budget(
+            None, COMPLEXITY_BUDGET_TOKENS, "complex",
+            context_length=8_192, ratio=CONTEXT_WINDOW_RATIO,
+        ) == 819
+        assert effective_tier_budget(
+            None, SCHEMA_BUDGET_TOKENS, "complex",
+            context_length=8_192, ratio=SCHEMA_WINDOW_RATIO,
+        ) == 409
+
+    def test_unknown_model_default_window_caps_complex(self):
+        window = resolve_context_length("acme/unknown")
+        assert window == DEFAULT_CONTEXT_LENGTH
+        assert effective_tier_budget(
+            None, COMPLEXITY_BUDGET_TOKENS, "complex",
+            context_length=window, ratio=CONTEXT_WINDOW_RATIO,
+        ) == 3200
+        assert effective_tier_budget(
+            None, SCHEMA_BUDGET_TOKENS, "standard",
+            context_length=window, ratio=SCHEMA_WINDOW_RATIO,
+        ) == 1600
+
+    def test_overrides_still_capped_by_window(self):
+        # 配置覆盖放大档位也会被窗口上限截住；大窗口下覆盖原样放行
+        assert effective_tier_budget(
+            {"complex": 8000}, COMPLEXITY_BUDGET_TOKENS, "complex",
+            context_length=200_000, ratio=CONTEXT_WINDOW_RATIO,
+        ) == 8000
+        assert effective_tier_budget(
+            {"complex": 8000}, COMPLEXITY_BUDGET_TOKENS, "complex",
+            context_length=32_000, ratio=CONTEXT_WINDOW_RATIO,
+        ) == 3200
+
+    def test_window_ratio_cap_guards(self):
+        assert window_ratio_cap(8_192, 0.10) == 819
+        # 非法窗口回落保守默认窗口
+        assert window_ratio_cap(0, 0.10) == 3200
+        assert window_ratio_cap(-1, 0.10) == 3200
+        # 极小窗口至少给 1 token（绝不返回 0）
+        assert window_ratio_cap(1, 0.10) == 1
+        # 非法占比不收紧、绝不返回 ≤0
+        assert window_ratio_cap(8_192, 0) == 8_192
+        assert window_ratio_cap(8_192, -1) == 8_192
+        assert window_ratio_cap(8_192, True) == 8_192  # type: ignore[arg-type]
