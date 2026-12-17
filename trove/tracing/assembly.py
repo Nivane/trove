@@ -126,8 +126,10 @@ def build_report(state: Any) -> dict[str, Any]:
 
     不导入 workflow.state —— tracing 层不反向依赖工作流层,收尾调用点
     (``SessionManager._trace_run_finish``)把最终 state 传进来即可。
+    ``archive`` 节(P3-3c 预算裁剪归档 digest)只在有裁剪归档时出现,缺席
+    时报告与旧形状逐键一致。
     """
-    return {
+    report: dict[str, Any] = {
         "run_id": str(getattr(state, "run_id", "") or ""),
         "datasource": str(getattr(state, "datasource", "") or ""),
         "complexity": str(getattr(state, "complexity", "") or ""),
@@ -142,6 +144,10 @@ def build_report(state: Any) -> dict[str, Any]:
             "fast_path_hit": bool(getattr(state, "fast_path", False)),
         },
     }
+    archive = getattr(state, "context_archive", None)
+    if isinstance(archive, dict) and archive:
+        report["archive"] = dict(archive)
+    return report
 
 
 def write_report(run_id: str, report: dict[str, Any]) -> Path | None:
