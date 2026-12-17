@@ -33,6 +33,7 @@ from trove.tracing.assembly import (
     tools_from_registry,
 )
 from trove.workflow.complexity import grade_complexity
+from trove.workflow.context_archive import archive_trimmed_context
 from trove.workflow.context_budget import (
     ContextItem,
     assemble_context,
@@ -62,7 +63,7 @@ from trove.workflow.nodes.gen_sql import (
     render_terms,
     render_user_facts,
 )
-from trove.workflow.schema_budget import trim_schema
+from trove.workflow.schema_budget import trim_schema_with_report
 from trove.workflow.state import GenSQLState, WorkflowState
 from trove.workflow.window_budget import (
     COMPLEXITY_BUDGET_TOKENS,
@@ -872,8 +873,31 @@ def make_gen_assemble(services: GraphServices):
         )
         # 被裁掉的表经 lookup_schema 工具懒加载——裁剪提示引用该工具,
         # 让模型在需要时取回完整 DDL(agent 始终可触达物理 schema)。
-        schema_for_gen = trim_schema(
+        schema_for_gen, dropped_schema = trim_schema_with_report(
             state.schema_context, schema_budget, state.question, state.plan,
+        )
+
+        # 压缩前归档原文(P3-3c):被预算裁掉的可选块条目 + schema 表块原文
+        # 落 run 级产物仓,状态里只留确定性 digest(assembly dump 的 archive
+        # 节)。产物仓未装配/落盘失败/无裁剪 → None,旧路径逐字节不变。
+        dropped_items: dict[str, list[dict[str, str]]] = {}
+        for entry in usage:
+            block_items = optional_blocks.get(entry["name"]) or []
+            dropped = [
+                {"ref": item.ref or item.key, "text": item.text}
+                for item, detail in zip(block_items, entry.get("items") or [])
+                if detail.get("truncated")
+            ]
+            if dropped:
+                dropped_items[entry["name"]] = dropped
+        archive_record = archive_trimmed_context(
+            _artifact_store_for(services, state.run_id),
+            dropped_blocks=dropped_items,
+            dropped_schema=dropped_schema,
+            budget={
+                "context": budget, "schema": schema_budget,
+                "context_length": context_length, "tier": complexity,
+            },
         )
 
         sub_state = GenSQLState.from_workflow(
@@ -908,6 +932,8 @@ def make_gen_assemble(services: GraphServices):
             # 装配 dump 的 blocks 节(gen_generate 再追加 skill_injections)
             "assembly_blocks": assembly_blocks,
         }
+        if archive_record is not None:
+            update["context_archive"] = archive_record
         if shots_egress:
             # 样例值脱敏的汇总是 run 级累积的一部分(gen_generate 再并入
             # 工具观测的报告)。只写非空,避免给未声明部署塞一个空键。

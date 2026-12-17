@@ -76,6 +76,51 @@ def table_signal(
     return signal
 
 
+def trim_schema_with_report(
+    schema_context: str,
+    budget_tokens: int,
+    question: str,
+    plan_text: str = "",
+    count: Callable[[str], int] = count_tokens,
+) -> tuple[str, list[tuple[str, str]]]:
+    """同 ``trim_schema``,另外返回被裁掉的表块原文 ``[(name, block)]``。
+
+    第二个返回值供预算裁剪归档(P3-3c):被裁块按信号顺序(与返回文本末尾
+    的提示清单同序),无表块/无裁剪时为空列表。``trim_schema`` 是只要结果
+    的兼容壳,输出逐字节不变。
+    """
+    tables, tail = split_schema(schema_context)
+    if not tables:
+        return schema_context, []
+    query = f"{question or ''} {plan_text or ''}".strip()
+    scored = [
+        (name, block, table_signal(name, block, query))
+        for name, block in tables
+    ]
+    ordered = sorted(scored, key=lambda s: s[2], reverse=True)
+    used = 0
+    kept: list[str] = []
+    dropped: list[tuple[str, str]] = []
+    for name, block, _sig in ordered:
+        cost = count(block)
+        if kept and used + cost > budget_tokens:
+            dropped.append((name, block))
+            continue
+        kept.append(block)
+        used += cost
+
+    parts = list(kept)
+    if tail:
+        parts.append(tail)
+    if dropped:
+        names = ", ".join(name for name, _block in dropped)
+        parts.append(
+            "[Additional tables in this datasource (fetch their schema "
+            f"with the lookup_schema tool): {names}]"
+        )
+    return "\n\n".join(parts), dropped
+
+
 def trim_schema(
     schema_context: str,
     budget_tokens: int,
@@ -96,35 +141,10 @@ def trim_schema(
         plan_text: 计划文本(信号计算,可选)。
         count: token 估算器。
     """
-    tables, tail = split_schema(schema_context)
-    if not tables:
-        return schema_context
-    query = f"{question or ''} {plan_text or ''}".strip()
-    scored = [
-        (name, block, table_signal(name, block, query))
-        for name, block in tables
-    ]
-    ordered = sorted(scored, key=lambda s: s[2], reverse=True)
-    used = 0
-    kept: list[str] = []
-    dropped: list[str] = []
-    for name, block, _sig in ordered:
-        cost = count(block)
-        if kept and used + cost > budget_tokens:
-            dropped.append(name)
-            continue
-        kept.append(block)
-        used += cost
-
-    parts = kept
-    if tail:
-        parts.append(tail)
-    if dropped:
-        parts.append(
-            "[Additional tables in this datasource (fetch their schema "
-            f"with the lookup_schema tool): {', '.join(dropped)}]"
-        )
-    return "\n\n".join(parts)
+    trimmed, _dropped = trim_schema_with_report(
+        schema_context, budget_tokens, question, plan_text, count,
+    )
+    return trimmed
 
 
 def trim_schema_for_state(

@@ -274,6 +274,11 @@ class WorkflowState(BaseModel):
     # 纯 JSON、checkpoint 安全;落盘见 trove/tracing/assembly.py。
     assembly_blocks: list[dict[str, Any]] | None = None
 
+    # 预算裁剪归档摘要(P3-3c):gen_assemble 把被窗口/档位预算裁掉的可选块
+    # 条目与 schema 表块原文落 run 级产物仓,这里留确定性 digest(artifact
+    # 句柄/sha256/chars/lines/被裁计数)。None = 本轮无裁剪或产物仓未装配。
+    context_archive: dict[str, Any] | None = None
+
     # 装配 dump 的 tools 节:上一轮 gen 阶段的工具注册表观测
     # (name/level/roles/lazy/activated/calls)。**每轮复位**(与 fast_path
     # 同族:记的是最终交付那条 SQL 的那一轮),None = 没进过 gen 阶段。
