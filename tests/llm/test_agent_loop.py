@@ -906,6 +906,153 @@ class TestContextWindowGuards:
             for m in last_call
         )
 
+    def test_compact_archives_dropped_rounds_and_digest_carries_handle(self, tmp_path):
+        """压缩前归档被丢轮次原文:摘要行带确定性句柄,句柄可回读原文。"""
+        import json
+        import re
+        from trove.llm.agent_loop import (
+            COMPACT_ARCHIVE_TOOL_NAME, COMPACT_PREFIX, _compact_old_rounds,
+        )
+
+        store = ArtifactStore(tmp_path)
+        messages = [
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "user"},
+        ]
+        for i in range(9):
+            messages.append({
+                "role": "assistant", "content": f"a{i}",
+                "tool_calls": [{"id": f"t{i}", "type": "function",
+                                "function": {"name": "echo", "arguments": f'{{"n": {i}}}'}}],
+            })
+            messages.append({"role": "tool", "tool_call_id": f"t{i}", "content": f"obs{i}"})
+
+        out = _compact_old_rounds(messages, artifact_store=store)
+        digests = [
+            m["content"] for m in out
+            if m["role"] == "user" and m["content"].startswith(COMPACT_PREFIX)
+        ]
+        assert len(digests) == 5
+        handles = []
+        for i, line in enumerate(digests, start=1):
+            assert len(line) <= 500
+            match = re.search(r" \| artifact=(a-[0-9a-f]{16})$", line)
+            assert match, line
+            handles.append(match.group(1))
+            body = store.get(match.group(1))
+            assert body is not None
+            payload = json.loads(body)
+            assert payload["kind"] == "compact_round"
+            assert payload["round"] == i
+            assert payload["messages"][0]["content"] == f"a{i - 1}"
+            assert payload["messages"][1]["content"] == f"obs{i - 1}"
+            meta = store.meta(match.group(1))
+            assert meta.tool_name == COMPACT_ARCHIVE_TOOL_NAME
+            assert meta.tool_call_id == f"round-{i}"
+
+        # 确定性:同输入重复压缩 → 同文本、同内容哈希句柄、幂等不增产物
+        again = _compact_old_rounds(messages, artifact_store=store)
+        again_handles = [
+            re.search(r" \| artifact=(a-[0-9a-f]{16})$", m["content"]).group(1)
+            for m in again
+            if m["role"] == "user" and m["content"].startswith(COMPACT_PREFIX)
+        ]
+        assert again_handles == handles
+        assert len(store.list()) == 5
+
+    def test_compact_without_store_is_byte_identical(self):
+        """未装配产物仓 → 摘要行逐字节保持旧样(无句柄)。"""
+        from trove.llm.agent_loop import COMPACT_PREFIX, _compact_old_rounds
+
+        messages = [
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "user"},
+        ]
+        for i in range(9):
+            messages.append({
+                "role": "assistant", "content": f"a{i}", "tool_calls": [],
+            })
+            messages.append({"role": "tool", "tool_call_id": f"t{i}", "content": f"obs{i}"})
+        out = _compact_old_rounds(messages)
+        digests = [
+            m["content"] for m in out
+            if m["role"] == "user" and m["content"].startswith(COMPACT_PREFIX)
+        ]
+        assert len(digests) == 5
+        assert all("artifact=" not in line for line in digests)
+        assert digests[0].endswith("| obs: obs0")
+
+    def test_compact_archive_failure_degrades_to_old_digest(self):
+        """产物仓失败绝不打断压缩:摘要行退化为旧样,不调 on_archived。"""
+        from trove.llm.agent_loop import COMPACT_PREFIX, _compact_old_rounds
+
+        class _BrokenStore:
+            def put(self, *args, **kwargs):
+                raise OSError("disk full")
+
+        messages = [
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "user"},
+        ]
+        for i in range(9):
+            messages.append({
+                "role": "assistant", "content": f"a{i}", "tool_calls": [],
+            })
+            messages.append({"role": "tool", "tool_call_id": f"t{i}", "content": f"obs{i}"})
+
+        calls = []
+        out = _compact_old_rounds(
+            messages, artifact_store=_BrokenStore(),
+            on_archived=lambda: calls.append(1),
+        )
+        digests = [
+            m["content"] for m in out
+            if m["role"] == "user" and m["content"].startswith(COMPACT_PREFIX)
+        ]
+        old = _compact_old_rounds(messages)
+        old_digests = [
+            m["content"] for m in old
+            if m["role"] == "user" and m["content"].startswith(COMPACT_PREFIX)
+        ]
+        assert digests == old_digests
+        assert all("artifact=" not in line for line in digests)
+        assert calls == []
+
+    async def test_loop_archives_compacted_rounds_and_activates_read_tool(self, tmp_path):
+        """集成:循环压缩丢轮前落盘,摘要带句柄,懒激活回读工具可读回原文。"""
+        import re
+        from trove.llm.agent_loop import (
+            COMPACT_PREFIX, READ_TOOL_OUTPUT, read_tool_output,
+        )
+
+        store = ArtifactStore(tmp_path)
+        registry = ToolRegistry(artifact_store=store)
+        registry.register("echo", _echo, description="echo", parameters={})
+        responses = [
+            {"content": f"step{i}", "tool_calls": [
+                {"id": f"c{i}", "name": "echo", "arguments": '{"text": "x"}'},
+            ]}
+            for i in range(1, 7)
+        ] + [{"content": "done", "tool_calls": []}]
+        llm = ScriptedLLM(responses)
+        await run_agent_loop(
+            llm, "m", "sys", "user", registry=registry, max_rounds=8,
+        )
+        last_call = llm.calls[-1]
+        compacted = [
+            m["content"] for m in last_call
+            if m["role"] == "user" and m["content"].startswith(COMPACT_PREFIX)
+        ]
+        assert compacted
+        match = re.search(r" \| artifact=(a-[0-9a-f]{16})$", compacted[0])
+        assert match, compacted[0]
+        assert "step1" in store.get(match.group(1))
+        out = read_tool_output([], match.group(1), artifacts=store)
+        assert "step1" in out
+        # 懒激活:压缩归档成功后,下一轮起回读工具对模型可见
+        names = [d["function"]["name"] for d in registry.defs()]
+        assert READ_TOOL_OUTPUT in names
+
     async def test_first_input_tokens_captured(self):
         """首轮 prompt_tokens 回带(调用方做估算校准)。"""
         llm = ScriptedLLM([

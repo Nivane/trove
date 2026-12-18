@@ -51,6 +51,8 @@ FINISH_TOOL = "finish"
 MAX_OBSERVATION_CHARS = 800   # 单条工具观测注入上限
 MAX_COMPACT_ROUNDS = 4        # messages 全文保留的最近往返轮数
 COMPACT_PREFIX = "[compacted]"  # 摘要行前缀(编号单调递增的锚点)
+#: 被压缩轮次原文归档产物的 tool_name 标签(与工具观测产物区分)。
+COMPACT_ARCHIVE_TOOL_NAME = "context_compact"
 
 
 def _persist_artifact(
@@ -478,12 +480,65 @@ def _model_observation(
     )
 
 
-def _round_digest(round_no: int, msgs: list[dict[str, Any]]) -> str:
+def _compact_archive_text(
+    round_no: int, msgs: list[dict[str, Any]],
+) -> str:
+    """被压缩轮的归档载荷 → 规范 JSON(键排序、紧凑分隔符,逐字节确定性)。
+
+    只收模型侧消息字段(``role``/``content``/``tool_calls``/``tool_call_id``);
+    不含时间戳/随机值,同一轮内容永远同一文本、同一内容哈希句柄。原文
+    是已经过脱敏与隔离核的 ``messages`` 内容——归档不得比回喂口更敏感。
+    """
+    payload = {
+        "kind": "compact_round",
+        "round": round_no,
+        "messages": [
+            {
+                k: m[k]
+                for k in ("role", "content", "tool_calls", "tool_call_id")
+                if k in m
+            }
+            for m in msgs
+        ],
+    }
+    return json.dumps(
+        payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+        default=str,
+    )
+
+
+def _persist_compact_archive(
+    store: Any, round_no: int, msgs: list[dict[str, Any]],
+) -> str:
+    """把被压缩轮的原文落 run 级产物仓,返回句柄(内容哈希自动 id);失败 → 空串。
+
+    失败方向是旧摘要行:产物仓坏/磁盘满绝不打断工具循环,摘要行逐字节
+    保持无句柄的旧样(与截断标记同款降级纪律)。
+    """
+    text = _compact_archive_text(round_no, msgs)
+    try:
+        meta = store.put(
+            text,
+            artifact_id="",
+            tool_name=COMPACT_ARCHIVE_TOOL_NAME,
+            tool_call_id=f"round-{round_no}",
+        )
+    except Exception as e:  # noqa: BLE001 —— 归档失败降级为旧摘要行
+        logger.warning("compact archive failed (round=%s): %s", round_no, e)
+        return ""
+    return str(getattr(meta, "artifact_id", "") or "")
+
+
+def _round_digest(
+    round_no: int, msgs: list[dict[str, Any]], artifact_id: str = "",
+) -> str:
     """单轮确定性摘要:``[compacted] round N: <文本> | tools: <签名> | obs: <观测头>``。
 
     全部来自消息内容本身(无时间戳/随机值):assistant 文本前 100 字符、
     工具名 + 参数 JSON 前 60 字符、轮末最近一条 tool 观测前 80 字符。
-    上限 500 字符,保证压缩后早期轮只占几十 token。
+    上限 500 字符,保证压缩后早期轮只占几十 token。装配产物仓时尾部
+    追加 ``| artifact=<id>`` 句柄(从预算里先扣,句柄不被截断);无句柄时
+    逐字节保持旧样。
     """
     first = msgs[0]
     text = str(first.get("content") or "").strip().replace("\n", " ")[:100]
@@ -501,12 +556,18 @@ def _round_digest(round_no: int, msgs: list[dict[str, Any]]) -> str:
     if last_tool is not None:
         obs = str(last_tool.get("content") or "").replace("\n", " ")[:80]
         line += f" | obs: {obs}"
+    if artifact_id:
+        suffix = f" | artifact={artifact_id}"
+        return line[: 500 - len(suffix)] + suffix
     return line[:500]
 
 
 def _compact_old_rounds(
     messages: list[dict[str, Any]],
     keep_rounds: int = MAX_COMPACT_ROUNDS,
+    *,
+    artifact_store: Any = None,
+    on_archived: Callable[[], None] | None = None,
 ) -> list[dict[str, Any]]:
     """压缩最早的完整往返轮为确定性摘要行,保留最近 ``keep_rounds`` 轮全文。
 
@@ -519,6 +580,12 @@ def _compact_old_rounds(
     一并进入摘要,保证不出现孤儿 tool_call_id 或无人认领的 tool 结果。
     已存在的摘要行保持原样并排在前面,新增摘要的轮次编号接着已摘要
     轮数单调递增(跨次压缩编号连续)。摘要内容确定性生成。
+
+    装配了 ``artifact_store``(run 级产物仓)时,丢弃每轮前先把该轮消息
+    原文落盘(内容哈希自动 id,重复压缩幂等),摘要行追加
+    ``| artifact=<id>`` 句柄供 ``read_tool_output`` 按需回读;成功归档
+    至少一轮时调 ``on_archived()``(调用方用它懒激活回读工具)。未装配
+    /落盘失败 → 摘要行逐字节保持旧样(降级不打断循环)。
 
     返回压缩后的新列表(原地不修改)。
     """
@@ -542,10 +609,22 @@ def _compact_old_rounds(
             rounds.append([m])
         elif rounds:
             rounds[-1].append(m)
-    digests = [
-        {"role": "user", "content": _round_digest(existing + i, r)}
-        for i, r in enumerate(rounds, start=1)
-    ]
+    digests = []
+    archived_any = False
+    for i, r in enumerate(rounds, start=1):
+        round_no = existing + i
+        artifact_id = (
+            _persist_compact_archive(artifact_store, round_no, r)
+            if artifact_store is not None else ""
+        )
+        if artifact_id:
+            archived_any = True
+        digests.append({
+            "role": "user",
+            "content": _round_digest(round_no, r, artifact_id),
+        })
+    if archived_any and on_archived is not None:
+        on_archived()
     prefix = [
         m for m in dropped
         if m.get("role") == "user"
@@ -1312,7 +1391,11 @@ async def run_agent_loop(
 
         # 上下文窗口护栏:最早往返轮压缩为确定性摘要行,防 ReAct 循环内
         # 消息复利爆炸(保留最近 4 轮全文,更早的转 [compacted] 行)
-        messages = _compact_old_rounds(messages)
+        messages = _compact_old_rounds(
+            messages,
+            artifact_store=getattr(registry, "artifact_store", None),
+            on_archived=lambda: registry.activate_lazy(READ_TOOL_OUTPUT),
+        )
 
         # 循环转向:连续相同调用 → 注入转向消息,而不是干等到护栏
         if len(recent_sigs) >= steering_window:
