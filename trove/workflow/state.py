@@ -438,6 +438,11 @@ class WorkflowState(BaseModel):
     # "approved" = 用户批准继续执行;"rejected" = 用户否决(中止,不再执行)。
     hitl_status: str = ""
 
+    # HITL 可编辑批准:用户批准时携带改写后的 SQL 才置位;hitl_original_sql
+    # 留改写前的生成 SQL 供回放对照。
+    hitl_edited: bool = False
+    hitl_original_sql: str = ""
+
     # execute_sql artifacts
     columns: list[str] = Field(default_factory=list)
     rows: list[list[Any]] = Field(default_factory=list)

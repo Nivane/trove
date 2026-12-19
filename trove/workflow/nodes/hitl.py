@@ -30,6 +30,7 @@ from langgraph.types import interrupt
 
 from trove.core.config import AgentConfig
 from trove.core.logging import get_logger
+from trove.workflow.hitl_edit import parse_sql_edit
 from trove.workflow.state import WorkflowState
 
 logger = get_logger(__name__)
@@ -130,6 +131,33 @@ def make_hitl(
                     else "Unrecognized confirmation; the query was not executed. "
                          "Please confirm again."
                 ),
+            }
+
+        # 可编辑批准:dict 载荷可携带改写后的 SQL。编辑校验不过 → 不执行
+        # (绝不回落执行用户没确认过的原 SQL),同样走 rejected 路由。
+        edit = parse_sql_edit(decision, state.dialect or "")
+        if edit.error_code:
+            logger.warning(
+                "HITL SQL edit rejected (%s): %s",
+                edit.error_code, "; ".join(edit.reasons),
+            )
+            detail = "; ".join(edit.reasons)
+            suffix = f"({detail})" if detail else f"({edit.error_code})"
+            return {
+                "hitl_status": "rejected",
+                "intent_answer": (
+                    f"改写后的 SQL 未通过校验 {suffix},已放弃执行该查询。"
+                    if state.lang == "zh"
+                    else f"The edited SQL was rejected {suffix}; the query "
+                         "was not executed."
+                ),
+            }
+        if edit.sql and edit.sql != (state.sql or "").strip():
+            return {
+                "hitl_status": "approved",
+                "sql": edit.sql,
+                "hitl_edited": True,
+                "hitl_original_sql": state.sql,
             }
         return {"hitl_status": "approved"}
 
