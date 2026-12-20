@@ -31,6 +31,7 @@ from langgraph.types import interrupt
 from trove.core.config import AgentConfig
 from trove.core.logging import get_logger
 from trove.workflow.hitl_edit import parse_sql_edit
+from trove.workflow.plan_artifact import archive_confirmed_plan
 from trove.workflow.state import WorkflowState
 
 logger = get_logger(__name__)
@@ -63,10 +64,29 @@ def _normalize(decision: Any) -> str:
     return "unrecognized"
 
 
+def _resolve_artifact_store(factory: Any, run_id: Any) -> Any:
+    """run_id → 产物仓(P4-4b);未装配/定位失败 → ``None``(降级不拦执行)。"""
+    rid = str(run_id or "").strip()
+    if factory is None or not rid:
+        return None
+    try:
+        return factory(rid)
+    except Exception as e:  # noqa: BLE001 —— 产物仓不可用不拦执行
+        logger.warning(
+            "hitl plan artifact store unavailable (run=%s): %s", rid[:64], e,
+        )
+        return None
+
+
 def make_hitl(
     config: AgentConfig,
+    artifacts: Any | None = None,
 ) -> Callable[[WorkflowState], Awaitable[dict[str, Any]]]:
     """Build the HITL gate bound to config.
+
+    ``artifacts`` 是 run_id → 产物仓工厂(``GraphServices.artifacts``,鸭子
+    类型:只需 ``__call__(run_id) -> store``)。批准时把确认计划落 run 级
+    产物仓并在返回更新里留 digest;未装配 → 旧返回逐字节不变。
 
     Returns:
         Async node function taking WorkflowState and returning a partial update.
@@ -152,13 +172,28 @@ def make_hitl(
                          "was not executed."
                 ),
             }
-        if edit.sql and edit.sql != (state.sql or "").strip():
-            return {
-                "hitl_status": "approved",
-                "sql": edit.sql,
-                "hitl_edited": True,
-                "hitl_original_sql": state.sql,
-            }
-        return {"hitl_status": "approved"}
+        approved: dict[str, Any] = {"hitl_status": "approved"}
+        edited = bool(edit.sql and edit.sql != (state.sql or "").strip())
+        if edited:
+            approved["sql"] = edit.sql
+            approved["hitl_edited"] = True
+            approved["hitl_original_sql"] = state.sql
+        # 确认计划工件(P4-4b):当时那版 SQL/语义/计划原文落 run 级产物仓,
+        # 返回更新只带确定性 digest。未装配/失败 → 不加键,旧返回不变。
+        record = archive_confirmed_plan(
+            _resolve_artifact_store(artifacts, state.run_id),
+            question=state.question,
+            sql=edit.sql if edited else (state.sql or ""),
+            edited=edited,
+            original_sql=state.sql or "",
+            semantics=state.semantics or "",
+            plan=state.plan or "",
+            plan_json=state.plan_json,
+            datasource=state.datasource,
+            dialect=state.dialect or "",
+        )
+        if record is not None:
+            approved["hitl_plan_artifact"] = record
+        return approved
 
     return hitl
