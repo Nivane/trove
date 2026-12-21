@@ -29,7 +29,7 @@ MODULE_LINE_BUDGET: dict[str, int] = {
     "trove/workflow/graphs.py": 1119,
     "trove/workflow/gen_chain.py": 1412,
     "trove/workflow/graph_services.py": 95,
-    "trove/agent/session.py": 2960,
+    "trove/agent/session.py": 2964,
     "trove/agent/audit.py": 304,
     "trove/workflow/state.py": 595,
     "trove/workflow/gen_state.py": 165,

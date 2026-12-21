@@ -143,6 +143,42 @@ class TestCaptureBasics:
         await rec.drain()
         assert json.loads(store.writes[-1][0]["finish_json"])["cached"] is False
 
+    async def test_finish_keeps_hitl_plan_artifact_digest_only_when_present(self):
+        """P4-4d:确认计划工件 digest 进 finish;缺席时不写键(旧形状不变)。"""
+        store = FakeStore()
+        rec = RunRecorder(store)
+        digest = {"artifact": "a-abc", "sha256": "f" * 64, "chars": 10,
+                  "lines": 1, "edited": False}
+        rec.capture_run_start("r1")
+        rec.capture_finish("r1", summary={"sql": "SELECT 1",
+                                          "hitl_plan_artifact": digest})
+        await rec.drain()
+        finish = json.loads(store.writes[-1][0]["finish_json"])
+        assert finish["hitl_plan_artifact"] == digest
+
+        rec.capture_run_start("r2")
+        rec.capture_finish("r2", summary={"sql": "SELECT 1"})
+        await rec.drain()
+        finish2 = json.loads(store.writes[-1][0]["finish_json"])
+        assert "hitl_plan_artifact" not in finish2
+
+    async def test_summary_from_final_picks_up_hitl_plan_artifact(self):
+        store = FakeStore()
+        rec = RunRecorder(store)
+        digest = {"artifact": "a-abc", "sha256": "f" * 64, "chars": 10,
+                  "lines": 1, "edited": True}
+        rec.capture_run_start("r1")
+        rec.capture_finish("r1", final=_final(hitl_plan_artifact=digest))
+        await rec.drain()
+        finish = json.loads(store.writes[-1][0]["finish_json"])
+        assert finish["hitl_plan_artifact"] == digest
+        # 普通 _final(字段缺席)→ 键不出现
+        rec.capture_run_start("r2")
+        rec.capture_finish("r2", final=_final())
+        await rec.drain()
+        assert "hitl_plan_artifact" not in json.loads(
+            store.writes[-1][0]["finish_json"])
+
     async def test_finish_projection_omits_and_caps_rows(self):
         store = FakeStore()
         rec = RunRecorder(store)

@@ -2718,6 +2718,10 @@ class SessionManager:
         # 不变是这支增量的红线(前端判据是「键在不在」,不是版本号)。
         if final.object_columns:
             summary["object_columns"] = final.object_columns
+        # HITL 确认计划工件 digest(P4-4d):只在批准且产物仓已装配时在场;
+        # 缺席不写键(旧形状逐字节不变,与 object_columns 同款)。
+        if final.hitl_plan_artifact:
+            summary["hitl_plan_artifact"] = final.hitl_plan_artifact
         return summary
 
     # ── Result cache (exact-question, in-process) ────────

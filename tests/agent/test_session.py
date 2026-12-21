@@ -1987,6 +1987,27 @@ class TestRefusalInSummary:
         assert SessionManager._state_summary(plain)["refusal"] is None
 
 
+class TestHitlPlanArtifactInSummary:
+    """P4-4d:确认计划工件 digest 随 summary 交付;缺席不写键(旧形状不变)。"""
+
+    def test_digest_present_only_when_archived(self):
+        from trove.agent.session import SessionManager
+        from trove.workflow.state import WorkflowState
+
+        digest = {
+            "artifact": "a-0123456789abcdef", "sha256": "f" * 64,
+            "chars": 10, "lines": 1, "edited": True,
+        }
+        state = WorkflowState(
+            session_id="s1", question="q", hitl_plan_artifact=digest,
+        )
+        summary = SessionManager._state_summary(state)
+        assert summary["hitl_plan_artifact"] == digest
+
+        plain = WorkflowState(session_id="s1", question="q")
+        assert "hitl_plan_artifact" not in SessionManager._state_summary(plain)
+
+
 class TestOutcomeInSummary:
     """P2:一次运行怎么结束的唯一分类,随 summary 交付。
 
