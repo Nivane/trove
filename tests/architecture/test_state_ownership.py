@@ -458,6 +458,9 @@ API_WORKFLOW_MODULES: dict[str, frozenset[str]] = {
     "trove/api/routers/admin.py": frozenset({
         "trove.workflow.miss_copy",
         "trove.workflow.confidence",
+        # P4-4d:run 记录按 digest 句柄回读确认计划工件(纯函数 + 注入 store,
+        # 不持状态不开连接)。
+        "trove.workflow.plan_artifact",
     }),
 }
 

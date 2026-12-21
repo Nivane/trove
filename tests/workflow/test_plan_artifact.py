@@ -25,6 +25,7 @@ from trove.workflow.plan_artifact import (
     PLAN_ARTIFACT_TOOL_NAME,
     archive_confirmed_plan,
     build_plan_payload,
+    read_plan_artifact,
     render_plan_payload,
 )
 from trove.workflow.state import WorkflowState
@@ -142,6 +143,84 @@ class TestPlanArtifactPure:
         )
         assert render_plan_payload(p1) == render_plan_payload(p2)
         assert " " not in render_plan_payload(p1).replace("SELECT 1", "")
+
+
+class _BrokenReadStore:
+    def meta(self, *args, **kwargs):
+        raise OSError("disk read failed")
+
+    def get(self, *args, **kwargs):
+        raise OSError("disk read failed")
+
+
+class TestPlanArtifactReadBack:
+    """P4-4d 凭句柄回读:全文/解析载荷/完整性校验 + 三种读不到都返回 None。"""
+
+    def _archive(self, tmp_path):
+        store = ArtifactStore(tmp_path)
+        rec = archive_confirmed_plan(
+            store,
+            question="问句",
+            sql="SELECT 1",
+            edited=True,
+            original_sql="SELECT 0",
+            semantics="语义",
+            plan="计划",
+            plan_json={"answer_columns": ["x"]},
+        )
+        assert rec is not None
+        return store, rec
+
+    def test_roundtrip_returns_payload_and_verified_digest(self, tmp_path):
+        store, rec = self._archive(tmp_path)
+        got = read_plan_artifact(
+            store, rec["artifact"], expected_sha256=rec["sha256"],
+        )
+        assert got is not None
+        assert got["artifact"] == rec["artifact"]
+        assert got["tool_name"] == PLAN_ARTIFACT_TOOL_NAME
+        assert got["chars"] == rec["chars"]
+        assert got["lines"] == rec["lines"]
+        assert got["sha256"] == rec["sha256"]
+        assert got["sha256_ok"] is True
+        assert got["text"] == store.get(rec["artifact"])
+        assert got["payload"]["sql"] == "SELECT 1"
+        assert got["payload"]["original_sql"] == "SELECT 0"
+        assert got["payload"]["plan_json"] == {"answer_columns": ["x"]}
+
+    def test_no_expected_digest_uses_file_meta(self, tmp_path):
+        store, rec = self._archive(tmp_path)
+        got = read_plan_artifact(store, rec["artifact"])
+        assert got is not None
+        assert got["sha256_ok"] is True
+
+    def test_tampered_file_is_flagged_not_trusted(self, tmp_path):
+        store, rec = self._archive(tmp_path)
+        path = tmp_path / f"{rec['artifact']}.json"
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw["text"] = raw["text"].replace("SELECT 1", "SELECT 2")
+        path.write_text(json.dumps(raw), encoding="utf-8")
+        got = read_plan_artifact(
+            store, rec["artifact"], expected_sha256=rec["sha256"],
+        )
+        assert got is not None
+        assert got["sha256_ok"] is False
+        assert got["payload"]["sql"] == "SELECT 2"
+
+    def test_missing_or_empty_handle_returns_none(self, tmp_path):
+        store, _ = self._archive(tmp_path)
+        assert read_plan_artifact(store, "a-does-not-exist") is None
+        assert read_plan_artifact(store, "") is None
+        assert read_plan_artifact(store, "///") is None
+        assert read_plan_artifact(None, "a-anything") is None
+
+    def test_non_plan_artifact_is_not_returned(self, tmp_path):
+        store = ArtifactStore(tmp_path)
+        meta = store.put("hello", artifact_id="tool-art", tool_name="probe_query")
+        assert read_plan_artifact(store, meta.artifact_id) is None
+
+    def test_broken_store_degrades_to_none(self):
+        assert read_plan_artifact(_BrokenReadStore(), "a-x") is None
 
 
 class TestHitlNodePlanArtifact:

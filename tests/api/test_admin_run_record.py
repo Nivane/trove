@@ -172,6 +172,87 @@ class TestReadEndpoint:
         assert resp.status_code == 503
 
 
+class TestPlanArtifactReplay:
+    """P4-4d:管理端 run 记录凭 digest 句柄回读确认计划工件(缺席容忍)。"""
+
+    async def _seed(self, api_app, record_store, tmp_path, run_id="run-hitl"):
+        from trove.core.config import AgentConfig
+        from trove.llm.artifacts import run_artifact_store
+        from trove.workflow.plan_artifact import archive_confirmed_plan
+
+        api_app.state.config = AgentConfig(
+            target="mock/model", home=str(tmp_path),
+        )
+        store = run_artifact_store(tmp_path, run_id)
+        rec = archive_confirmed_plan(
+            store,
+            question="q?",
+            sql="SELECT 1",
+            edited=True,
+            original_sql="SELECT 0",
+            semantics="语义",
+            plan="计划",
+            plan_json={"answer_columns": ["x"]},
+        )
+        assert rec is not None
+        await record_store.write(
+            {"run_id": run_id, "session_id": "s1", "question": "q?",
+             "workflow": "reflection", "datasource": "test_db",
+             "status": "done",
+             "finish_json": {"sql": "SELECT 1", "hitl_status": "approved",
+                             "hitl_plan_artifact": rec},
+             "finished_at": "2026-01-01T00:00:02+00:00"},
+            [],
+        )
+        return rec, store
+
+    async def test_record_replays_plan_artifact_by_handle(
+            self, client, api_app, record_store, tmp_path):
+        rec, _ = await self._seed(api_app, record_store, tmp_path)
+        body = (await client.get("/v1/admin/runs/run-hitl/record")).json()
+        assert body["header"]["finish"]["hitl_plan_artifact"] == rec
+        block = body["plan_artifact"]
+        assert block["available"] is True
+        assert block["artifact"] == rec["artifact"]
+        assert block["sha256"] == rec["sha256"]
+        assert block["sha256_ok"] is True
+        assert block["payload"]["sql"] == "SELECT 1"
+        assert block["payload"]["original_sql"] == "SELECT 0"
+        assert block["payload"]["plan"] == "计划"
+        # include_raw 也带同一份回放块
+        body_raw = (await client.get(
+            "/v1/admin/runs/run-hitl/record?include_raw=true")).json()
+        assert body_raw["plan_artifact"]["artifact"] == rec["artifact"]
+
+    async def test_missing_artifact_file_is_unavailable_not_500(
+            self, client, api_app, record_store, tmp_path):
+        rec, store = await self._seed(api_app, record_store, tmp_path)
+        store.delete(rec["artifact"])  # 模拟保留期清理
+        resp = await client.get("/v1/admin/runs/run-hitl/record")
+        assert resp.status_code == 200
+        assert resp.json()["plan_artifact"] == {
+            "artifact": rec["artifact"], "available": False,
+            "reason": "artifact_missing",
+        }
+
+    async def test_unconfigured_home_is_unavailable(
+            self, client, api_app, record_store, tmp_path):
+        from types import SimpleNamespace
+
+        rec, _ = await self._seed(api_app, record_store, tmp_path)
+        api_app.state.config = SimpleNamespace(home="")
+        body = (await client.get("/v1/admin/runs/run-hitl/record")).json()
+        assert body["plan_artifact"] == {
+            "artifact": rec["artifact"], "available": False,
+            "reason": "store_unavailable",
+        }
+
+    async def test_legacy_record_without_digest_has_no_plan_artifact_key(
+            self, client, record_store):
+        body = (await client.get(f"/v1/admin/runs/{RUN_ID}/record")).json()
+        assert "plan_artifact" not in body
+
+
 class TestAccess:
     async def test_user_forbidden(self, user_client, record_store):
         resp = await user_client.get(f"/v1/admin/runs/{RUN_ID}/record")

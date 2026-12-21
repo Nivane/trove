@@ -39,9 +39,11 @@ from trove.core.errors import (
 from trove.core.types import DatasourceConfig
 from trove.services.datasource.naming import validate_datasource_name
 from trove.services.datasource.urls import build_url, parse_datasource_url
+from trove.llm.artifacts import run_artifact_store
 from trove.services.errors.present import present_exception
 from trove.services.kb.locks import KbInitBusy, KbInitLock
 from trove.workflow.miss_copy import RELATION_MISS_REASONS, miss_label
+from trove.workflow.plan_artifact import read_plan_artifact
 
 router = APIRouter()
 
@@ -568,6 +570,41 @@ def _strip_raw(record: dict[str, Any]) -> dict[str, Any]:
     return {**record, "events": events}
 
 
+def _plan_artifact_block(
+    request: Request, run_id: str, finish: Any,
+) -> dict[str, Any] | None:
+    """HITL 确认计划工件的回放块(P4-4d):凭 run 记录 digest 里的句柄回读。
+
+    三态如实:finish 里没有 digest(旧记录/未启用 HITL/产物仓未装配)→
+    ``None``(响应不加键,旧形状逐字节不变);有 digest 但仓不可用 /
+    产物不在(保留期清理/损坏)→ ``available=False`` + ``reason``;读得到 →
+    ``available=True`` + 全文/解析载荷/完整性校验(``sha256_ok`` 对照记录里
+    那份 digest,文件被改写时如实 False)。
+    """
+    if not isinstance(finish, dict):
+        return None
+    digest = finish.get("hitl_plan_artifact")
+    if not isinstance(digest, dict) or not digest.get("artifact"):
+        return None
+    artifact_id = str(digest.get("artifact") or "")
+    config = getattr(request.app.state, "config", None)
+    store = run_artifact_store(getattr(config, "home", ""), run_id)
+    if store is None:
+        return {
+            "artifact": artifact_id, "available": False,
+            "reason": "store_unavailable",
+        }
+    found = read_plan_artifact(
+        store, artifact_id, expected_sha256=str(digest.get("sha256") or ""),
+    )
+    if found is None:
+        return {
+            "artifact": artifact_id, "available": False,
+            "reason": "artifact_missing",
+        }
+    return {"available": True, **found}
+
+
 @router.get("/admin/runs/{run_id}/record")
 async def get_run_record(
     run_id: str,
@@ -620,6 +657,9 @@ async def get_run_record(
         # 不写回;这里是它唯一的出口 —— SSE、用户回放、CLI 都不带。
         "ledger": build_run_ledger(record),
     }
+    plan_artifact = _plan_artifact_block(request, run_id, finish)
+    if plan_artifact is not None:
+        record = {**record, "plan_artifact": plan_artifact}
     if not include_raw:
         return _strip_raw(record)
     try:
