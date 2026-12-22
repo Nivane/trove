@@ -40,13 +40,17 @@ def build_plan_payload(
     semantics: str = "",
     plan: str = "",
     plan_json: Mapping[str, Any] | None = None,
+    plan_edited: bool = False,
+    original_plan: str = "",
     datasource: str = "",
     dialect: str = "",
 ) -> dict[str, Any]:
-    """确定性计划载荷:确认时的 SQL/语义/计划原文;仅编辑过才带原 SQL。
+    """确定性计划载荷:确认时的 SQL/语义/计划原文;仅编辑过才带原值对照。
 
-    字段取舍 = 缺席即省略(未编辑不带 ``original_sql``、无结构化计划不带
-    ``plan_json``、空数据源/方言不带),同一计划不因无关空值改变字节。
+    ``edited``/``original_sql`` 描述 SQL 编辑;``plan_edited``/``original_plan``
+    描述计划文本编辑(P4-4c),仅计划编辑过才带原计划。字段取舍 = 缺席即
+    省略(未编辑不带原值对照键、无结构化计划不带 ``plan_json``、
+    空数据源/方言不带),同一计划不因无关空值改变字节。
     """
     payload: dict[str, Any] = {
         "question": str(question or ""),
@@ -57,6 +61,9 @@ def build_plan_payload(
     }
     if edited:
         payload["original_sql"] = str(original_sql or "")
+    if plan_edited:
+        payload["plan_edited"] = True
+        payload["original_plan"] = str(original_plan or "")
     if plan_json:
         payload["plan_json"] = dict(plan_json)
     if str(datasource or "").strip():
@@ -83,6 +90,8 @@ def archive_confirmed_plan(
     semantics: str = "",
     plan: str = "",
     plan_json: Mapping[str, Any] | None = None,
+    plan_edited: bool = False,
+    original_plan: str = "",
     datasource: str = "",
     dialect: str = "",
 ) -> dict[str, Any] | None:
@@ -91,7 +100,7 @@ def archive_confirmed_plan(
     ``store`` 为 P1-④ 的 ArtifactStore(鸭子类型:只需 ``put``)。句柄走
     内容哈希自动 id(``a-<sha256 前 16 位>``),重复批准幂等覆盖。返回记录
     全是 JSON 安全值:``artifact``(句柄)/``sha256``/``chars``/``lines``/
-    ``edited``。
+    ``edited``;计划文本被编辑过再加 ``plan_edited: True``(未编辑旧形状不变)。
     """
     if not str(sql or "").strip():
         return None
@@ -106,6 +115,8 @@ def archive_confirmed_plan(
             semantics=semantics,
             plan=plan,
             plan_json=plan_json,
+            plan_edited=plan_edited,
+            original_plan=original_plan,
             datasource=datasource,
             dialect=dialect,
         )
@@ -119,11 +130,14 @@ def archive_confirmed_plan(
         return None
     if not artifact_id:
         return None
-    return {
+    record: dict[str, Any] = {
         "artifact": artifact_id,
         **context_digest(text),
         "edited": bool(edited),
     }
+    if plan_edited:
+        record["plan_edited"] = True
+    return record
 
 
 def read_plan_artifact(
