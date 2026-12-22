@@ -144,6 +144,31 @@ class TestPlanArtifactPure:
         assert render_plan_payload(p1) == render_plan_payload(p2)
         assert " " not in render_plan_payload(p1).replace("SELECT 1", "")
 
+    def test_plan_edited_payload_and_record_only_when_edited(self, tmp_path):
+        unedited = build_plan_payload(sql="SELECT 1", plan="旧计划")
+        assert "plan_edited" not in unedited
+        assert "original_plan" not in unedited
+
+        payload = build_plan_payload(
+            sql="SELECT 1", plan="新计划", plan_edited=True,
+            original_plan="旧计划",
+        )
+        assert payload["plan"] == "新计划"
+        assert payload["plan_edited"] is True
+        assert payload["original_plan"] == "旧计划"
+
+        store = ArtifactStore(tmp_path)
+        plain_rec = archive_confirmed_plan(store, sql="SELECT 1", plan="旧计划")
+        assert "plan_edited" not in plain_rec
+        rec = archive_confirmed_plan(
+            store, sql="SELECT 1", plan="新计划", plan_edited=True,
+            original_plan="旧计划",
+        )
+        assert rec["plan_edited"] is True
+        archived = json.loads(store.get(rec["artifact"]))
+        assert archived["original_plan"] == "旧计划"
+        assert archived["plan_edited"] is True
+
 
 class _BrokenReadStore:
     def meta(self, *args, **kwargs):
@@ -309,6 +334,47 @@ class TestHitlNodePlanArtifact:
         node = self._node(monkeypatch, "yes", broken_factory)
         out = await node(_state())
         assert out == {"hitl_status": "approved"}
+
+    async def test_edited_plan_archives_old_and_new_plan(
+        self, monkeypatch, tmp_path,
+    ):
+        node = self._node(
+            monkeypatch,
+            {"decision": "approve", "plan": "新计划:先过滤再分组"},
+            self._factory(tmp_path),
+        )
+        out = await node(_state(
+            run_id="run-plan-edit",
+            plan="旧计划:直接聚合",
+            plan_json={"answer_columns": ["name"]},
+        ))
+        assert out["plan"] == "新计划:先过滤再分组"
+        assert out["hitl_plan_edited"] is True
+        assert out["hitl_original_plan"] == "旧计划:直接聚合"
+        assert "sql" not in out
+        rec = out["hitl_plan_artifact"]
+        assert rec["edited"] is False
+        assert rec["plan_edited"] is True
+
+        payload = json.loads(
+            ArtifactStore(tmp_path / "run-plan-edit").get(rec["artifact"]),
+        )
+        assert payload["plan"] == "新计划:先过滤再分组"
+        assert payload["plan_edited"] is True
+        assert payload["original_plan"] == "旧计划:直接聚合"
+        assert payload["plan_json"] == {"answer_columns": ["name"]}
+        assert "original_sql" not in payload
+
+    async def test_no_artifacts_plan_edit_keeps_legacy_shape(self, monkeypatch):
+        node = self._node(
+            monkeypatch, {"decision": "approve", "plan": "新计划"},
+        )
+        assert await node(_state(plan="旧计划")) == {
+            "hitl_status": "approved",
+            "plan": "新计划",
+            "hitl_plan_edited": True,
+            "hitl_original_plan": "旧计划",
+        }
 
 
 class TestGraphHitlPlanArtifact:

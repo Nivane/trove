@@ -443,6 +443,11 @@ class WorkflowState(BaseModel):
     hitl_edited: bool = False
     hitl_original_sql: str = ""
 
+    # HITL 可编辑计划(P4-4c):批准时携带改写后的计划文本才置位;
+    # hitl_original_plan 留改写前的计划原文供回放对照。
+    hitl_plan_edited: bool = False
+    hitl_original_plan: str = ""
+
     # HITL 确认计划工件(P4-4b):批准时把 SQL/语义/计划原文落 run 级产物仓,
     # 这里留确定性 digest(artifact 句柄/sha256/chars/lines/edited)。
     # None = 未装配产物仓/落盘失败(旧路径不变)。

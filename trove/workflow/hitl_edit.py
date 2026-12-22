@@ -9,6 +9,10 @@ SQL(``{"decision": "approve", "sql": "..."}``)。本模块只做纯校验:每次
 校验复用 ``services.sql.guard.check_readonly``(与 execute_sql 的最后
 一道只读防火墙同源),但这里 ``fail_on_parse_error=True``:用户编辑必须
 是合法可解析的查询,解析不了的编辑不予执行。
+
+P4-4c 起同一载荷也可携带改写的 ``plan`` 文本(``{"decision": "approve",
+"plan": "..."}``):计划是自由文本,不跑 SQL 解析,只做形状校验
+(非字符串/空白/超长 → 稳定错误码);任何一项编辑校验不过整次批准都不执行。
 """
 
 from __future__ import annotations
@@ -57,3 +61,37 @@ def parse_sql_edit(decision: Any, dialect: str = "") -> SqlEdit:
     if not ok:
         return SqlEdit(error_code="edit_rejected", reasons=tuple(reasons))
     return SqlEdit(sql=sql)
+
+
+@dataclass(frozen=True)
+class PlanEdit:
+    """一次 resume 载荷里的计划文本编辑解析结果。
+
+    - ``plan is None and error_code == ""`` → 载荷未携带计划编辑。
+    - ``error_code != ""`` → 编辑被拒(节点侧不得执行)。
+    - ``plan`` 非空 → 校验通过的改写计划文本。
+    """
+
+    plan: str | None = None
+    error_code: str = ""
+
+
+def parse_plan_edit(decision: Any) -> PlanEdit:
+    """从 resume 载荷里解析编辑后的计划文本(P4-4c)。
+
+    只认 dict 载荷里的 ``plan`` 键;值缺省/``None`` 视为未编辑。计划是
+    自由文本,不做 SQL 解析;非字符串、空白、超长返回稳定错误码。
+    """
+    if not isinstance(decision, dict):
+        return PlanEdit()
+    if "plan" not in decision or decision.get("plan") is None:
+        return PlanEdit()
+    raw = decision["plan"]
+    if not isinstance(raw, str):
+        return PlanEdit(error_code="plan_edit_not_string")
+    plan = raw.strip()
+    if not plan:
+        return PlanEdit(error_code="plan_edit_empty")
+    if len(plan) > HITL_EDIT_MAX_CHARS:
+        return PlanEdit(error_code="plan_edit_too_long")
+    return PlanEdit(plan=plan)

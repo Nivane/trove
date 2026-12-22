@@ -30,7 +30,7 @@ from langgraph.types import interrupt
 
 from trove.core.config import AgentConfig
 from trove.core.logging import get_logger
-from trove.workflow.hitl_edit import parse_sql_edit
+from trove.workflow.hitl_edit import parse_plan_edit, parse_sql_edit
 from trove.workflow.plan_artifact import archive_confirmed_plan
 from trove.workflow.state import WorkflowState
 
@@ -172,14 +172,39 @@ def make_hitl(
                          "was not executed."
                 ),
             }
+        # 可编辑计划(P4-4c):同一载荷可同时携带改写后的 plan 文本;校验
+        # 不过同样整次批准不执行(绝不让一份没校验过的计划混进执行确认)。
+        plan_edit = parse_plan_edit(decision)
+        if plan_edit.error_code:
+            logger.warning(
+                "HITL plan edit rejected (%s)", plan_edit.error_code,
+            )
+            suffix = f"({plan_edit.error_code})"
+            return {
+                "hitl_status": "rejected",
+                "intent_answer": (
+                    f"改写后的计划未通过校验 {suffix},已放弃执行该查询。"
+                    if state.lang == "zh"
+                    else f"The edited plan was rejected {suffix}; the query "
+                         "was not executed."
+                ),
+            }
         approved: dict[str, Any] = {"hitl_status": "approved"}
         edited = bool(edit.sql and edit.sql != (state.sql or "").strip())
         if edited:
             approved["sql"] = edit.sql
             approved["hitl_edited"] = True
             approved["hitl_original_sql"] = state.sql
-        # 确认计划工件(P4-4b):当时那版 SQL/语义/计划原文落 run 级产物仓,
-        # 返回更新只带确定性 digest。未装配/失败 → 不加键,旧返回不变。
+        plan_edited = bool(
+            plan_edit.plan and plan_edit.plan != (state.plan or "").strip(),
+        )
+        if plan_edited:
+            approved["plan"] = plan_edit.plan
+            approved["hitl_plan_edited"] = True
+            approved["hitl_original_plan"] = state.plan
+        # 确认计划工件(P4-4b/4c):当时那版 SQL/语义/计划原文(含计划编辑
+        # 前后对照)落 run 级产物仓,返回更新只带确定性 digest。未装配/
+        # 失败 → 不加键,旧返回不变。
         record = archive_confirmed_plan(
             _resolve_artifact_store(artifacts, state.run_id),
             question=state.question,
@@ -187,8 +212,10 @@ def make_hitl(
             edited=edited,
             original_sql=state.sql or "",
             semantics=state.semantics or "",
-            plan=state.plan or "",
+            plan=plan_edit.plan if plan_edited else (state.plan or ""),
             plan_json=state.plan_json,
+            plan_edited=plan_edited,
+            original_plan=state.plan or "",
             datasource=state.datasource,
             dialect=state.dialect or "",
         )

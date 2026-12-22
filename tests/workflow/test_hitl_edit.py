@@ -10,6 +10,7 @@ from trove.core.config import AgentConfig
 from trove.workflow.graphs import GraphServices, build_graphs
 from trove.workflow.hitl_edit import (
     HITL_EDIT_MAX_CHARS,
+    parse_plan_edit,
     parse_sql_edit,
 )
 from trove.workflow.nodes.hitl import make_hitl
@@ -100,6 +101,38 @@ class TestParseSqlEdit:
         assert edit.reasons
 
 
+class TestParsePlanEdit:
+    def test_absent_or_none_means_no_edit(self):
+        for payload in (
+            "yes",
+            {"decision": "yes"},
+            {"decision": "approve", "plan": None},
+            None,
+            [],
+        ):
+            edit = parse_plan_edit(payload)
+            assert edit.plan is None
+            assert edit.error_code == ""
+
+    def test_valid_plan_is_stripped(self):
+        edit = parse_plan_edit(
+            {"decision": "approve", "plan": "  先按县过滤再聚合  "},
+        )
+        assert edit.error_code == ""
+        assert edit.plan == "先按县过滤再聚合"
+
+    def test_non_string_rejected(self):
+        assert parse_plan_edit({"plan": 123}).error_code == "plan_edit_not_string"
+        assert parse_plan_edit({"plan": ["a"]}).error_code == "plan_edit_not_string"
+
+    def test_empty_rejected(self):
+        assert parse_plan_edit({"plan": "   "}).error_code == "plan_edit_empty"
+
+    def test_too_long_rejected(self):
+        huge = "p" * (HITL_EDIT_MAX_CHARS + 1)
+        assert parse_plan_edit({"plan": huge}).error_code == "plan_edit_too_long"
+
+
 class TestHitlNodeEdit:
     def _node(self, monkeypatch, resume_payload):
         monkeypatch.setattr(
@@ -150,6 +183,62 @@ class TestHitlNodeEdit:
         node = self._node(monkeypatch, "yes")
         out = await node(_state())
         assert out == {"hitl_status": "approved"}
+
+    async def test_approve_with_edited_plan_replaces_plan(self, monkeypatch):
+        node = self._node(
+            monkeypatch,
+            {"decision": "approve", "plan": "  新计划:先过滤再分组  "},
+        )
+        out = await node(_state(plan="旧计划:直接聚合"))
+        assert out == {
+            "hitl_status": "approved",
+            "plan": "新计划:先过滤再分组",
+            "hitl_plan_edited": True,
+            "hitl_original_plan": "旧计划:直接聚合",
+        }
+
+    async def test_plan_edit_unchanged_is_not_marked(self, monkeypatch):
+        node = self._node(
+            monkeypatch, {"decision": "approve", "plan": "旧计划:直接聚合"},
+        )
+        out = await node(_state(plan="旧计划:直接聚合"))
+        assert out == {"hitl_status": "approved"}
+
+    async def test_invalid_plan_edit_does_not_fall_back(self, monkeypatch):
+        node = self._node(
+            monkeypatch,
+            {"decision": "approve", "sql": "SELECT 1", "plan": "   "},
+        )
+        out = await node(_state())
+        assert out["hitl_status"] == "rejected"
+        assert "sql" not in out
+        assert "plan" not in out
+        assert "计划未通过校验" in out["intent_answer"]
+
+    async def test_reject_ignores_carried_plan(self, monkeypatch):
+        node = self._node(
+            monkeypatch, {"decision": "no", "plan": "新计划"},
+        )
+        out = await node(_state())
+        assert out["hitl_status"] == "rejected"
+        assert "plan" not in out
+
+    async def test_sql_and_plan_edit_together(self, monkeypatch):
+        edited_sql = "SELECT name FROM students WHERE grade > 90"
+        node = self._node(
+            monkeypatch,
+            {"decision": "approve", "sql": edited_sql, "plan": "新计划"},
+        )
+        out = await node(_state(plan="旧计划"))
+        assert out == {
+            "hitl_status": "approved",
+            "sql": edited_sql,
+            "hitl_edited": True,
+            "hitl_original_sql": "SELECT name FROM students;",
+            "plan": "新计划",
+            "hitl_plan_edited": True,
+            "hitl_original_plan": "旧计划",
+        }
 
 
 class TestGraphHitlEditFlow:
