@@ -657,6 +657,16 @@ async def get_run_record(
         # 不写回;这里是它唯一的出口 —— SSE、用户回放、CLI 都不带。
         "ledger": build_run_ledger(record),
     }
+    # 恢复勘察(P5-5a,只读):凭 run_id 判定这条 run 重启后能否续跑/回放、
+    # 走哪个入口;不执行任何图调用。旧记录/无 checkpointer 如实降级。
+    from trove.services.recovery import build_recovery_report
+    recovery = await build_recovery_report(
+        getattr(request.app.state, "session_manager", None),
+        _checkpointer(request),
+        header,
+        run_id=run_id,
+    )
+    record = {**record, "recovery": recovery}
     plan_artifact = _plan_artifact_block(request, run_id, finish)
     if plan_artifact is not None:
         record = {**record, "plan_artifact": plan_artifact}

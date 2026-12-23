@@ -73,14 +73,19 @@ def _state_summary(tuple_) -> dict[str, Any]:
 
 def _entry(tuple_) -> dict[str, Any]:
     """Public shape of one checkpoint row (list + detail share this)."""
+    cv = tuple_.checkpoint.get("channel_values") or {}
     return {
         "checkpoint_id": tuple_.config["configurable"].get("checkpoint_id", ""),
         "thread_id": tuple_.config["configurable"].get("thread_id", ""),
         "ts": tuple_.checkpoint.get("ts", ""),
         "step": tuple_.metadata.get("step"),
         "source": tuple_.metadata.get("source", ""),
+        # ``run_id`` 是 LangGraph 回调 run id;``state_run_id`` 是快照里
+        # WorkflowState.run_id(= 同一次提问的运行 id),恢复勘察按它把
+        # 检查点归到具体 run(见 services/recovery.py)。
         "run_id": tuple_.metadata.get("run_id", ""),
         "node": node_for(tuple_),
+        "state_run_id": str(cv.get("run_id") or ""),
         "state": _state_summary(tuple_),
     }
 
