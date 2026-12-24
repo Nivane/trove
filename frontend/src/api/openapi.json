@@ -9296,6 +9296,78 @@
         "summary": "Get Run Record"
       }
     },
+    "/v1/admin/runs/{run_id}/recover": {
+      "post": {
+        "description": "Execute the recovery entry recommended for one run (P5-5b).\n\nThe read-only assessment (``recovery`` block on the run record) decides\n*which* entry applies; this endpoint only executes it through the\nexisting flows: replay from the reported checkpoint, or resume a pending\nHITL run via the session resume flow (``body.decision`` required).\nMissing record / unusable action / missing checkpoint / corrupt checkpoint\nall degrade to structured non-2xx responses — the graph is never silently\nrestarted from scratch and no attempt falls back to another entry.",
+        "operationId": "recover_run_v1_admin_runs__run_id__recover_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Recover Run"
+      }
+    },
     "/v1/admin/semantic/{name}": {
       "get": {
         "description": "One datasource's semantic model + lint issues + draft queue + drift.\n\n``issues`` 旁附 ``issue_items``(结构化);每条 draft 附服务端算的\n``diff``;``drift`` 是条目形态(``items[]`` 带生命周期与影响面)。",

@@ -16,6 +16,8 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse
 
 logger = logging.getLogger(__name__)
 
@@ -677,6 +679,81 @@ async def get_run_record(
     except Exception as e:  # 审计失败不阻断读取,但留痕在服务日志
         logger.warning("run-record raw-read audit failed: %s", e)
     return record
+
+
+#: 恢复执行结果 → HTTP 状态码(闭集与 services/recovery.RECOVERY_RESULTS 同步)。
+_RECOVERY_STATUS = {
+    "replayed": 200,
+    "resumed": 200,
+    "not_recoverable": 409,
+    "invalid_decision": 400,
+    "missing_checkpoint": 404,
+    "unknown_workflow": 400,
+    "session_unavailable": 404,
+    "failed": 400,
+}
+
+
+@router.post("/admin/runs/{run_id}/recover")
+async def recover_run(
+    run_id: str,
+    request: Request,
+    body: dict | None = None,
+    admin: dict = Depends(require_admin),
+) -> JSONResponse:
+    """Execute the recovery entry recommended for one run (P5-5b).
+
+    The read-only assessment (``recovery`` block on the run record) decides
+    *which* entry applies; this endpoint only executes it through the
+    existing flows: replay from the reported checkpoint, or resume a pending
+    HITL run via the session resume flow (``body.decision`` required).
+    Missing record / unusable action / missing checkpoint / corrupt checkpoint
+    all degrade to structured non-2xx responses — the graph is never silently
+    restarted from scratch and no attempt falls back to another entry.
+    """
+    store = getattr(request.app.state, "run_records", None)
+    if store is None:
+        raise HTTPException(status_code=503, detail="run records are not configured")
+    record = await store.get(run_id)
+    if record is None:
+        try:
+            from trove.tracing.run_record import drain_run_records
+            await drain_run_records()
+        except Exception as e:
+            logger.debug("recover: run-record drain failed: %s", e)
+        record = await store.get(run_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail=f"run record not found: {run_id}")
+    header = record.get("header") or {}
+    payload = body if isinstance(body, dict) else {}
+    from trove.services.recovery import execute_recovery
+
+    result = await execute_recovery(
+        getattr(request.app.state, "session_manager", None),
+        _checkpointer(request),
+        header,
+        run_id=run_id,
+        decision=payload.get("decision"),
+        workflow=str(payload.get("workflow") or ""),
+        scopes=admin.get("scopes"),
+    )
+    status = _RECOVERY_STATUS.get(result["result"], 500)
+    details = {
+        "run_id": run_id,
+        "session_id": result["session_id"],
+        "action": result["action"],
+        "reason": result["reason"],
+        "workflow": result["workflow"],
+        "checkpoint_id": result["checkpoint_id"],
+        "result": result["result"],
+    }
+    if result["error"]:
+        details["error"] = result["error"]
+    try:
+        await _audit(request, "run.recover", admin, status, details)
+    except Exception as e:
+        logger.warning("run.recover audit failed: %s", e)
+    return JSONResponse(status_code=status, content=jsonable_encoder(result))
 
 
 # ── 拒绝频率报表(query.refused 的只读投影) ────────────────

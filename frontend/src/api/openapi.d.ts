@@ -1859,6 +1859,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/admin/runs/{run_id}/recover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Recover Run
+         * @description Execute the recovery entry recommended for one run (P5-5b).
+         *
+         *     The read-only assessment (``recovery`` block on the run record) decides
+         *     *which* entry applies; this endpoint only executes it through the
+         *     existing flows: replay from the reported checkpoint, or resume a pending
+         *     HITL run via the session resume flow (``body.decision`` required).
+         *     Missing record / unusable action / missing checkpoint / corrupt checkpoint
+         *     all degrade to structured non-2xx responses — the graph is never silently
+         *     restarted from scratch and no attempt falls back to another entry.
+         */
+        post: operations["recover_run_v1_admin_runs__run_id__recover_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/admin/semantic/{name}": {
         parameters: {
             query?: never;
@@ -8970,6 +8998,45 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    recover_run_v1_admin_runs__run_id__recover_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                } | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */
