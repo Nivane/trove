@@ -1033,10 +1033,13 @@ async def list_session_checkpoints(
     checkpointer = _checkpointer(request)
     if checkpointer is None:
         raise HTTPException(status_code=404, detail="checkpointer not configured")
-    await _session_or_404(request, session_id)
     from trove.services.checkpoint_view import list_thread
 
     checkpoints = await list_thread(checkpointer, session_id, limit=limit)
+    if not checkpoints:
+        # 分叉线程(5c)的 thread_id 不是会话记录,但有自己的检查点时间线 ——
+        # 只有「既无会话也无检查点」才是 404。
+        await _session_or_404(request, session_id)
     return {"session_id": session_id, "checkpoints": checkpoints}
 
 
@@ -1051,11 +1054,11 @@ async def get_session_checkpoint(
     checkpointer = _checkpointer(request)
     if checkpointer is None:
         raise HTTPException(status_code=404, detail="checkpointer not configured")
-    await _session_or_404(request, session_id)
     from trove.services.checkpoint_view import get_checkpoint
 
     entry = await get_checkpoint(checkpointer, session_id, checkpoint_id)
     if entry is None:
+        await _session_or_404(request, session_id)
         raise HTTPException(status_code=404, detail=f"checkpoint not found: {checkpoint_id}")
     return entry
 
@@ -1078,14 +1081,17 @@ async def resume_session_checkpoint(
     checkpointer = _checkpointer(request)
     if checkpointer is None:
         raise HTTPException(status_code=404, detail="checkpointer not configured")
-    await _session_or_404(request, session_id)
+    from trove.services.checkpoint_view import get_checkpoint, replay_from
+
+    if await get_checkpoint(checkpointer, session_id, checkpoint_id) is None:
+        await _session_or_404(request, session_id)
+        raise HTTPException(status_code=404, detail=f"checkpoint not found: {checkpoint_id}")
     workflow = (body or {}).get("workflow") or "reflection"
     manager = request.app.state.session_manager
     try:
         graph = manager._get_graph(workflow)
     except KeyError:
         raise HTTPException(status_code=400, detail=f"unknown workflow: {workflow}")
-    from trove.services.checkpoint_view import replay_from
 
     summary = await replay_from(graph, session_id, checkpoint_id, workflow)
     if summary["error"]:
@@ -1095,6 +1101,86 @@ async def resume_session_checkpoint(
                   "workflow": workflow})
     return {"session_id": session_id, "checkpoint_id": checkpoint_id,
             "workflow": workflow, "summary": summary}
+
+
+#: 分叉失败原因 → HTTP 状态码（闭集与 checkpoint_view.fork_thread 同步）。
+_FORK_STATUS = {
+    "invalid_thread_id": 400,
+    "thread_exists": 409,
+    "missing_checkpoint": 404,
+    "copy_failed": 400,
+    "continue_failed": 400,
+    "checkpointer_unavailable": 404,
+}
+
+
+@router.post("/admin/sessions/{session_id}/checkpoints/{checkpoint_id}/fork")
+async def fork_session_checkpoint(
+    session_id: str,
+    checkpoint_id: str,
+    request: Request,
+    body: dict | None = None,
+    admin: dict = Depends(require_admin),
+) -> JSONResponse:
+    """Fork a thread at one checkpoint into a new thread (time-travel, P5-5c).
+
+    Body (optional): ``{"workflow": "reflection", "new_thread_id": "...",
+    "run": true}``. Copies the source thread's checkpoint ancestry up to and
+    including ``checkpoint_id`` into ``new_thread_id`` (auto-generated when
+    omitted) and, unless ``run`` is false, continues the graph from the fork
+    point on the new thread. The source thread's history is never rewritten;
+    targeting an existing thread or the source thread itself is refused.
+    """
+    checkpointer = _checkpointer(request)
+    if checkpointer is None:
+        raise HTTPException(status_code=404, detail="checkpointer not configured")
+    await _session_or_404(request, session_id)
+    payload = body if isinstance(body, dict) else {}
+    workflow = payload.get("workflow") or "reflection"
+    manager = request.app.state.session_manager
+    try:
+        graph = manager._get_graph(workflow)
+    except KeyError:
+        raise HTTPException(status_code=400, detail=f"unknown workflow: {workflow}")
+    new_thread_id = str(payload.get("new_thread_id") or "")
+    run = payload.get("run", True) is not False
+    from trove.services.checkpoint_view import fork_and_continue, fork_thread
+
+    if run:
+        result = await fork_and_continue(
+            graph, checkpointer, session_id, checkpoint_id, workflow,
+            new_thread_id=new_thread_id,
+        )
+    else:
+        result = await fork_thread(
+            checkpointer, session_id, checkpoint_id,
+            new_thread_id=new_thread_id,
+        )
+        result = {**result, "ran": False, "summary": None}
+    status = 200 if result["ok"] else _FORK_STATUS.get(result["reason"], 400)
+    response: dict = {
+        "session_id": session_id,
+        "source_checkpoint_id": checkpoint_id,
+        "new_thread_id": result["new_thread_id"],
+        "workflow": workflow,
+        "copied": result["copied"],
+        "ran": bool(result.get("ran")),
+        "summary": result.get("summary"),
+        "ok": result["ok"],
+        "reason": result["reason"],
+    }
+    if result.get("error"):
+        response["error"] = result["error"]
+    await _audit(request, "checkpoint.fork", admin, status, {
+        "session_id": session_id,
+        "checkpoint_id": checkpoint_id,
+        "new_thread_id": result["new_thread_id"],
+        "workflow": workflow,
+        "copied": result["copied"],
+        "ran": bool(result.get("ran")),
+        "reason": result["reason"],
+    })
+    return JSONResponse(status_code=status, content=jsonable_encoder(response))
 
 
 # ── KB lesson approval (per-lesson confirm/reject) ───────

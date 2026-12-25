@@ -187,3 +187,113 @@ class TestCheckpointResume:
         )
         entries = await auth_service.list_audit(action="checkpoint.resume")
         assert any(e.get("details", {}).get("session_id") == session_id for e in entries)
+
+
+class TestCheckpointFork:
+    async def test_fork_copies_and_continues_on_new_thread(self, client, ckpt_api_app):
+        session_id = await _run_one_question(client, ckpt_api_app)
+        cps = (await client.get(
+            f"/v1/admin/sessions/{session_id}/checkpoints"
+        )).json()["checkpoints"]
+        root = cps[-1]
+        resp = await client.post(
+            f"/v1/admin/sessions/{session_id}/checkpoints/{root['checkpoint_id']}/fork",
+            json={"workflow": "reflection", "run": True},
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["ok"] is True
+        assert body["ran"] is True
+        assert body["copied"] >= 1
+        new_thread = body["new_thread_id"]
+        assert new_thread and new_thread != session_id
+        assert body["summary"]["question"] == "Which county has most students?"
+        assert body["summary"]["final_response"]
+        # the fork thread has its own timeline (copied + continued checkpoints)
+        new_cps = (await client.get(
+            f"/v1/admin/sessions/{new_thread}/checkpoints"
+        )).json()["checkpoints"]
+        assert len(new_cps) >= body["copied"]
+        assert all(c["thread_id"] == new_thread for c in new_cps)
+        # the source thread was not rewritten (same ids/order)
+        after = (await client.get(
+            f"/v1/admin/sessions/{session_id}/checkpoints"
+        )).json()["checkpoints"]
+        assert [c["checkpoint_id"] for c in after] == [c["checkpoint_id"] for c in cps]
+
+    async def test_fork_only_then_resume_on_fork_thread(self, client, ckpt_api_app):
+        session_id = await _run_one_question(client, ckpt_api_app)
+        cps = (await client.get(
+            f"/v1/admin/sessions/{session_id}/checkpoints"
+        )).json()["checkpoints"]
+        root = cps[-1]
+        resp = await client.post(
+            f"/v1/admin/sessions/{session_id}/checkpoints/{root['checkpoint_id']}/fork",
+            json={"new_thread_id": "fork-branch-1", "run": False},
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["ok"] is True
+        assert body["ran"] is False
+        assert body["new_thread_id"] == "fork-branch-1"
+        assert body["summary"] is None
+        # the fork thread is inspectable without a session record
+        branch = (await client.get(
+            "/v1/admin/sessions/fork-branch-1/checkpoints"
+        )).json()["checkpoints"]
+        assert branch and branch[-1]["checkpoint_id"] == root["checkpoint_id"]
+        detail = await client.get(
+            f"/v1/admin/sessions/fork-branch-1/checkpoints/{root['checkpoint_id']}"
+        )
+        assert detail.status_code == 200
+        # and can be continued later on the fork thread only
+        resumed = await client.post(
+            f"/v1/admin/sessions/fork-branch-1/checkpoints/{root['checkpoint_id']}/resume",
+            json={},
+        )
+        assert resumed.status_code == 200
+        assert resumed.json()["summary"]["final_response"]
+        src_after = (await client.get(
+            f"/v1/admin/sessions/{session_id}/checkpoints"
+        )).json()["checkpoints"]
+        assert [c["checkpoint_id"] for c in src_after] == [c["checkpoint_id"] for c in cps]
+
+    async def test_fork_refusals(self, client, ckpt_api_app):
+        session_id = await _run_one_question(client, ckpt_api_app)
+        cps = (await client.get(
+            f"/v1/admin/sessions/{session_id}/checkpoints"
+        )).json()["checkpoints"]
+        cid = cps[0]["checkpoint_id"]
+        base = f"/v1/admin/sessions/{session_id}/checkpoints"
+        missing = await client.post(f"{base}/does-not-exist/fork", json={})
+        assert missing.status_code == 404
+        bad_wf = await client.post(f"{base}/{cid}/fork", json={"workflow": "nope"})
+        assert bad_wf.status_code == 400
+        same = await client.post(
+            f"{base}/{cid}/fork", json={"new_thread_id": session_id},
+        )
+        assert same.status_code == 400
+        first = await client.post(
+            f"{base}/{cid}/fork", json={"new_thread_id": "taken", "run": False},
+        )
+        assert first.status_code == 200
+        again = await client.post(
+            f"{base}/{cid}/fork", json={"new_thread_id": "taken", "run": False},
+        )
+        assert again.status_code == 409
+
+    async def test_fork_records_audit(self, client, ckpt_api_app, auth_service):
+        session_id = await _run_one_question(client, ckpt_api_app)
+        cps = (await client.get(
+            f"/v1/admin/sessions/{session_id}/checkpoints"
+        )).json()["checkpoints"]
+        resp = await client.post(
+            f"/v1/admin/sessions/{session_id}/checkpoints/{cps[-1]['checkpoint_id']}/fork",
+            json={"run": False},
+        )
+        new_thread = resp.json()["new_thread_id"]
+        entries = await auth_service.list_audit(action="checkpoint.fork")
+        assert any(
+            e.get("details", {}).get("new_thread_id") == new_thread
+            for e in entries
+        )
