@@ -17,10 +17,17 @@ service's "``latest[0]`` = newest" assumption).
 
 from __future__ import annotations
 
+import logging
+import uuid
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 # Internal nodes that never denote a real pipeline node in version-seen traces.
 _SKIP_NODES = {"__input__", "__start__", "__end__"}
+
+#: Max length of a caller-supplied fork thread id (keeps storage keys bounded).
+_FORK_THREAD_ID_MAX = 200
 
 # 列表视图的"一眼状态":快照里最有诊断价值的字段(其余走详情接口)。
 _SUMMARY_FIELDS = [
@@ -171,3 +178,180 @@ async def replay_from(
         "matched_tables": list(final.matched_tables),
     }
     return summary
+
+
+# ── Non-destructive fork (P5-5c): copy ancestry to a new thread ───────────
+
+
+async def _read_chain(
+    checkpointer, thread_id: str, checkpoint_id: str,
+) -> list[Any] | None:
+    """Checkpoint tuples from root to ``checkpoint_id`` (None = target missing).
+
+    Walks ``parent_config`` so the copy is exactly the ancestry of the target
+    checkpoint (not every branch that happens to live on the same thread).
+    Each checkpoint is a full state snapshot, so a broken parent link stops
+    the walk honestly rather than failing the fork.
+    """
+    chain: list[Any] = []
+    seen: set[str] = set()
+    current_id = checkpoint_id
+    while current_id:
+        if current_id in seen:
+            break
+        seen.add(current_id)
+        tuple_ = await checkpointer.aget_tuple({
+            "configurable": {"thread_id": thread_id, "checkpoint_id": current_id},
+        })
+        if tuple_ is None:
+            if not chain:
+                return None
+            break
+        chain.append(tuple_)
+        parent = (tuple_.parent_config or {}).get("configurable", {}).get("checkpoint_id")
+        current_id = str(parent or "")
+    chain.reverse()
+    return chain
+
+
+async def fork_thread(
+    checkpointer,
+    thread_id: str,
+    checkpoint_id: str,
+    *,
+    new_thread_id: str = "",
+) -> dict[str, Any]:
+    """Copy a thread's checkpoint ancestry (root → target) to a new thread.
+
+    Non-destructive time travel: only reads the source thread; every write
+    goes to ``new_thread_id`` (auto-generated when omitted). Checkpoint ids
+    and parent links are preserved, so the fork point stays addressable as
+    ``(new_thread_id, checkpoint_id)`` and the graph can continue from there
+    via :func:`replay_from`. Refuses to target the source thread itself or a
+    thread that already holds checkpoints — never overwrites existing history.
+    """
+    result: dict[str, Any] = {
+        "ok": False,
+        "reason": "",
+        "thread_id": thread_id,
+        "checkpoint_id": checkpoint_id,
+        "new_thread_id": new_thread_id,
+        "copied": 0,
+        "error": "",
+    }
+    if checkpointer is None:
+        result["reason"] = "checkpointer_unavailable"
+        result["error"] = "checkpointer not configured"
+        return result
+    new_id = (new_thread_id or "").strip()
+    if new_id and (len(new_id) > _FORK_THREAD_ID_MAX or new_id == thread_id):
+        result["reason"] = "invalid_thread_id"
+        result["error"] = (
+            "new thread_id must differ from the source and be "
+            f"<= {_FORK_THREAD_ID_MAX} chars"
+        )
+        return result
+    if not new_id:
+        new_id = f"{thread_id}:fork-{uuid.uuid4().hex[:12]}"
+    result["new_thread_id"] = new_id
+    try:
+        if await checkpointer.aget_tuple({"configurable": {"thread_id": new_id}}) is not None:
+            result["reason"] = "thread_exists"
+            result["error"] = f"thread already exists: {new_id}"
+            return result
+        chain = await _read_chain(checkpointer, thread_id, checkpoint_id)
+        if chain is None:
+            result["reason"] = "missing_checkpoint"
+            result["error"] = f"checkpoint not found: {checkpoint_id}"
+            return result
+        parent_id = ""
+        for tuple_ in chain:
+            cfg_conf = tuple_.config.get("configurable", {})
+            ns = str(cfg_conf.get("checkpoint_ns", ""))
+            cp = dict(tuple_.checkpoint)
+            cp_id = str(cp.get("id") or cfg_conf.get("checkpoint_id") or "")
+            cp["id"] = cp_id
+            cp["channel_values"] = dict(tuple_.checkpoint.get("channel_values") or {})
+            versions = dict(cp.get("channel_versions") or {})
+            # Every channel value must carry a version: savers key blobs by
+            # (channel, version), and readers load via channel_versions.
+            for key in cp["channel_values"]:
+                versions.setdefault(key, cp_id)
+            cp["channel_versions"] = versions
+            cfg: dict[str, Any] = {
+                "configurable": {"thread_id": new_id, "checkpoint_ns": ns},
+            }
+            if parent_id:
+                # savers read configurable.checkpoint_id as the new parent.
+                cfg["configurable"]["checkpoint_id"] = parent_id
+            await checkpointer.aput(cfg, cp, dict(tuple_.metadata or {}), versions)
+            for write in tuple_.pending_writes or ():
+                if len(write) >= 3:
+                    task_id, channel, value = write[0], write[1], write[2]
+                    await checkpointer.aput_writes(
+                        {
+                            "configurable": {
+                                "thread_id": new_id,
+                                "checkpoint_ns": ns,
+                                "checkpoint_id": cp_id,
+                            },
+                        },
+                        [(channel, value)],
+                        str(task_id),
+                    )
+            parent_id = cp_id
+            result["copied"] += 1
+    except Exception as e:
+        logger.warning(
+            "checkpoint fork %s -> %s failed after %d copied: %s",
+            thread_id, new_id, result["copied"], e,
+        )
+        result["reason"] = "copy_failed"
+        result["error"] = str(e)
+        return result
+    result["ok"] = True
+    result["reason"] = "ok"
+    return result
+
+
+async def fork_and_continue(
+    graph,
+    checkpointer,
+    thread_id: str,
+    checkpoint_id: str,
+    workflow: str,
+    *,
+    new_thread_id: str = "",
+    run: bool = True,
+) -> dict[str, Any]:
+    """Fork the thread at ``checkpoint_id`` and optionally replay on the fork.
+
+    The copy is identical to :func:`fork_thread`; when ``run`` is true the
+    graph continues from the fork point on the new thread only. A failed
+    continuation reports ``continue_failed`` while keeping ``new_thread_id``
+    and ``copied`` visible (the fork itself still exists for inspection).
+    """
+    fork = await fork_thread(
+        checkpointer, thread_id, checkpoint_id, new_thread_id=new_thread_id,
+    )
+    if not fork["ok"] or not run:
+        return {**fork, "ran": False, "summary": None}
+    try:
+        summary = await replay_from(
+            graph, fork["new_thread_id"], checkpoint_id, workflow,
+        )
+    except Exception as e:
+        logger.warning(
+            "checkpoint fork %s: continue on %s failed: %s",
+            thread_id, fork["new_thread_id"], e,
+        )
+        return {
+            **fork, "ok": False, "reason": "continue_failed",
+            "ran": False, "summary": None, "error": f"continue failed: {e}",
+        }
+    if summary.get("error"):
+        return {
+            **fork, "ok": False, "reason": "continue_failed",
+            "ran": False, "summary": summary, "error": str(summary["error"]),
+        }
+    return {**fork, "ran": True, "summary": summary}

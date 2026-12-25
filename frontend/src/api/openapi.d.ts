@@ -2275,6 +2275,33 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/admin/sessions/{session_id}/checkpoints/{checkpoint_id}/fork": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Fork Session Checkpoint
+         * @description Fork a thread at one checkpoint into a new thread (time-travel, P5-5c).
+         *
+         *     Body (optional): ``{"workflow": "reflection", "new_thread_id": "...",
+         *     "run": true}``. Copies the source thread's checkpoint ancestry up to and
+         *     including ``checkpoint_id`` into ``new_thread_id`` (auto-generated when
+         *     omitted) and, unless ``run`` is false, continues the graph from the fork
+         *     point on the new thread. The source thread's history is never rewritten;
+         *     targeting an existing thread or the source thread itself is refused.
+         */
+        post: operations["fork_session_checkpoint_v1_admin_sessions__session_id__checkpoints__checkpoint_id__fork_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/admin/sessions/{session_id}/checkpoints/{checkpoint_id}/resume": {
         parameters: {
             query?: never;
@@ -9735,6 +9762,46 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    fork_session_checkpoint_v1_admin_sessions__session_id__checkpoints__checkpoint_id__fork_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                session_id: string;
+                checkpoint_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                } | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */

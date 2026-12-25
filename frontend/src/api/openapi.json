@@ -10620,6 +10620,87 @@
         "summary": "Get Session Checkpoint"
       }
     },
+    "/v1/admin/sessions/{session_id}/checkpoints/{checkpoint_id}/fork": {
+      "post": {
+        "description": "Fork a thread at one checkpoint into a new thread (time-travel, P5-5c).\n\nBody (optional): ``{\"workflow\": \"reflection\", \"new_thread_id\": \"...\",\n\"run\": true}``. Copies the source thread's checkpoint ancestry up to and\nincluding ``checkpoint_id`` into ``new_thread_id`` (auto-generated when\nomitted) and, unless ``run`` is false, continues the graph from the fork\npoint on the new thread. The source thread's history is never rewritten;\ntargeting an existing thread or the source thread itself is refused.",
+        "operationId": "fork_session_checkpoint_v1_admin_sessions__session_id__checkpoints__checkpoint_id__fork_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "checkpoint_id",
+            "required": true,
+            "schema": {
+              "title": "Checkpoint Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Fork Session Checkpoint"
+      }
+    },
     "/v1/admin/sessions/{session_id}/checkpoints/{checkpoint_id}/resume": {
       "post": {
         "description": "Replay the graph from an arbitrary checkpoint (time-travel resume).\n\nBody (optional): ``{\"workflow\": \"reflection\"}`` — which graph to run\n(defaults to ``reflection``). Replays from the checkpoint forward on the\nsame thread and returns the final-state summary; a re-entered HITL\ninterrupt reports ``hitl_status=\"pending\"`` for the standard resume flow.",
