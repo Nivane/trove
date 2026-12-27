@@ -391,3 +391,53 @@ class TestRecordVersionStamp:
             assert plain["header"]["record_version"] == 1
         finally:
             await store.dispose()
+
+
+class TestReconcileInterruptedRuns:
+    async def test_running_row_closed_as_interrupted_error(self, tmp_path):
+        from trove.storage.run_record_store import INTERRUPTED_ERROR
+
+        store = RunRecordStore(tmp_path)
+        try:
+            await store.write(_header("r-run"), [])
+            await store.write(_header("r-hitl", status="pending_hitl"), [])
+            await store.write(
+                _header("r-done", status="done", finished_at="2026-01-01T00:01:00+00:00"),
+                [],
+            )
+            n = await store.reconcile_interrupted_runs(
+                now="2026-01-02T00:00:00+00:00")
+            assert n == 1
+            h = (await store.get("r-run"))["header"]
+            assert h["status"] == "error"
+            assert h["finished_at"] == "2026-01-02T00:00:00+00:00"
+            assert h["error"] == INTERRUPTED_ERROR == "interrupted"
+            # pending_hitl is a legitimate cross-restart waiting state — kept.
+            assert (await store.get("r-hitl"))["header"]["status"] == "pending_hitl"
+            # terminal rows untouched.
+            done = (await store.get("r-done"))["header"]
+            assert done["status"] == "done"
+            assert done["finished_at"] == "2026-01-01T00:01:00+00:00"
+        finally:
+            await store.dispose()
+
+    async def test_existing_error_preserved_and_idempotent(self, tmp_path):
+        store = RunRecordStore(tmp_path)
+        try:
+            await store.write(_header("r1", error="boom"), [])
+            assert await store.reconcile_interrupted_runs() == 1
+            h = (await store.get("r1"))["header"]
+            assert h["status"] == "error"
+            assert h["error"] == "boom"
+            assert h["finished_at"]
+            assert await store.reconcile_interrupted_runs() == 0
+        finally:
+            await store.dispose()
+
+    async def test_untouched_store_is_not_materialized(self, tmp_path):
+        store = RunRecordStore(tmp_path)
+        try:
+            assert await store.reconcile_interrupted_runs() == 0
+            assert not (tmp_path / DB_FILE_NAME).exists()
+        finally:
+            await store.dispose()

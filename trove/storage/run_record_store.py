@@ -41,6 +41,12 @@ logger = get_logger(__name__)
 STORE_NAME = "run_records"
 DB_FILE_NAME = "run_records.sqlite"
 
+#: ``error`` column value stamped by :meth:`RunRecordStore.reconcile_interrupted_runs`
+#: when a row left in ``running`` is closed after a restart. Recovery reads
+#: this marker to keep reporting the run as ``interrupted_running`` rather
+#: than a generic ``failed_replayable``.
+INTERRUPTED_ERROR = "interrupted"
+
 _RUNS_SQL = """
 CREATE TABLE IF NOT EXISTS run_records (
     run_id           TEXT PRIMARY KEY,
@@ -472,6 +478,47 @@ class RunRecordStore:
         return {"header": header, "events": events}
 
     # ── retention ────────────────────────────────────────
+
+    async def reconcile_interrupted_runs(self, now: str | None = None) -> int:
+        """Close run records stranded by a dead process. Returns the count.
+
+        A row still in ``running`` after a restart = the process that wrote
+        it died before a terminal capture (``capture_finish`` /
+        ``capture_error`` / ``capture_cancel``): killed, container restart,
+        power loss. Left alone it displays as in-flight forever. Converge to
+        the closed-set ``error`` status with ``finished_at`` set (the
+        status↔finished_at pair stays consistent) and ``error='interrupted'``
+        when ``error`` is still empty — an existing value is that run's own
+        conclusion and is preserved.
+
+        ``pending_hitl`` is deliberately **not** touched: it is a legitimate
+        cross-restart waiting state whose bookmark survives, and recovery
+        (5a) resumes it.
+
+        Same deployment boundary as ``JobStore.reconcile_interrupted_runs``:
+        one live writer per store (startup reconciliation assumes no other
+        process is mid-run). Idempotent: a second call returns 0. The
+        ``has_data`` guard keeps an untouched store from being materialized
+        just to discover it has nothing to close.
+        """
+        if not await self.has_data():
+            return 0
+        finished = now or utc_now()
+        conn = await self._conn()
+        try:
+            cursor = await conn.execute(
+                """UPDATE run_records
+                   SET status='error', finished_at=?,
+                       error=CASE WHEN error IS NULL OR error=''
+                                  THEN ? ELSE error END,
+                       updated_at=?
+                   WHERE status='running'""",
+                (finished, INTERRUPTED_ERROR, finished),
+            )
+            await conn.commit()
+            return int(getattr(cursor, "rowcount", 0) or 0)
+        finally:
+            await conn.close()
 
     async def count_before(self, cutoff_iso: str) -> dict[str, int]:
         """Rows that :meth:`purge_before` would remove (dry-run surface)."""

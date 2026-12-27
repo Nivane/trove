@@ -377,6 +377,22 @@ async def _lifespan(app: FastAPI):
             await reconcile()
         except Exception as e:
             logger.warning("[jobs] startup reconciliation failed: %s", e)
+    # 运行记录收敛(P5-5d):上一次进程死在运行中途时,run_records 留下
+    # status='running' 的行(无终态捕获)。必须在本次进程开始收请求**之前**
+    # 收成 error + finished_at + error='interrupted' —— 否则它们永远显示
+    # 在飞;pending_hitl 是合法的跨重启等待态,不收。收敛失败不阻断启动。
+    run_records = getattr(app.state, "run_records", None)
+    reconcile_records = getattr(run_records, "reconcile_interrupted_runs", None)
+    if reconcile_records is not None:
+        try:
+            closed = await reconcile_records()
+            if closed:
+                logger.info(
+                    "[run_records] reconciled %d interrupted run(s)", closed,
+                )
+        except Exception as e:
+            logger.warning(
+                "[run_records] startup reconciliation failed: %s", e)
     # 定时任务调度 tick(与 CLI daemon 二选一,别同时跑到期 job)
     job_tick_task = asyncio.create_task(_job_tick(app))
     try:

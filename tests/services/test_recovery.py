@@ -140,6 +140,13 @@ class TestAssessRecovery:
         assert r["reason"] == "failed_replayable"
         assert r["recoverable"] is True
 
+    def test_reconciled_interrupted_error_keeps_interrupted_reason(self):
+        header = {**_header("error"), "error": "interrupted"}
+        r = assess_recovery(header=header, checkpoints=[_cp("c1", "r1")])
+        assert r["action"] == "replay_from_checkpoint"
+        assert r["reason"] == "interrupted_running"
+        assert r["recoverable"] is True
+
     def test_failed_without_checkpoint(self):
         r = assess_recovery(header=_header("failed"), checkpoints=[])
         assert r["action"] == "none"

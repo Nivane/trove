@@ -211,6 +211,33 @@ async def test_purge_orphan_checkpoints(tmp_home):
         assert len([t async for t in saver.alist(None)]) == 1
 
 
+async def test_purge_orphan_checkpoints_keeps_forked_threads(tmp_home):
+    """Forked threads (5c) have no session record by design — not orphans."""
+    from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+    from trove.services.checkpoint_view import fork_thread
+    from trove.services.maintenance import MaintenanceService
+
+    store = SessionStore(home_dir=str(tmp_home))
+    ckpt_db = str(tmp_home / "checkpoints.db")
+    async with AsyncSqliteSaver.from_conn_string(ckpt_db) as saver:
+        sid = await _seed(store, "proj", "alice")
+        await saver.aput({"configurable": {"thread_id": sid, "checkpoint_ns": ""}},
+                         _ckpt_row(1), _ckpt_meta(1), {})
+        fork = await fork_thread(saver, sid, "c01", new_thread_id="fork-keep")
+        assert fork["ok"] is True
+        plain_orphan = "00000000-0000-0000-0000-00000000000f"
+        await saver.aput(
+            {"configurable": {"thread_id": plain_orphan, "checkpoint_ns": ""}},
+            _ckpt_row(2), _ckpt_meta(2), {})
+        svc = MaintenanceService(store, saver, _retention())
+        removed = await svc.purge_orphan_checkpoints()
+        assert removed == 1  # only the plain orphan; the fork is kept
+        kept = [t async for t in saver.alist({"configurable": {"thread_id": "fork-keep"}})]
+        assert kept
+        assert [t async for t in saver.alist(
+            {"configurable": {"thread_id": plain_orphan}})] == []
+
+
 async def test_prune_thread_depth(tmp_home):
     """单线程 60 行 checkpoint,depth=50 → 精确保留最新 50 行且父链不打断。"""
     from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver

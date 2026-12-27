@@ -19,12 +19,19 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Mapping
 from typing import Any
 
 logger = logging.getLogger(__name__)
 
 # Internal nodes that never denote a real pipeline node in version-seen traces.
 _SKIP_NODES = {"__input__", "__start__", "__end__"}
+
+#: Checkpoint metadata key stamped on every checkpoint :func:`fork_thread`
+#: copies. A forked thread intentionally has no session record (P5-5c), so
+#: orphan checkpoint cleanup consults this marker rather than treating
+#: "no session" as orphan (P5-5d retention review).
+FORK_METADATA_KEY = "trove_fork"
 
 #: Max length of a caller-supplied fork thread id (keeps storage keys bounded).
 _FORK_THREAD_ID_MAX = 200
@@ -214,6 +221,16 @@ async def _read_chain(
     return chain
 
 
+def is_forked_checkpoint(metadata: Any) -> bool:
+    """Whether a checkpoint row carries the fork marker (P5-5c).
+
+    Continuation checkpoints written later on a fork by the graph do not
+    carry it, so the cleanup checks the whole thread ("any marked row"),
+    not just the newest one.
+    """
+    return isinstance(metadata, Mapping) and FORK_METADATA_KEY in metadata
+
+
 async def fork_thread(
     checkpointer,
     thread_id: str,
@@ -284,7 +301,12 @@ async def fork_thread(
             if parent_id:
                 # savers read configurable.checkpoint_id as the new parent.
                 cfg["configurable"]["checkpoint_id"] = parent_id
-            await checkpointer.aput(cfg, cp, dict(tuple_.metadata or {}), versions)
+            meta = dict(tuple_.metadata or {})
+            meta.setdefault(FORK_METADATA_KEY, {
+                "source_thread_id": thread_id,
+                "source_checkpoint_id": checkpoint_id,
+            })
+            await checkpointer.aput(cfg, cp, meta, versions)
             for write in tuple_.pending_writes or ():
                 if len(write) >= 3:
                     task_id, channel, value = write[0], write[1], write[2]
