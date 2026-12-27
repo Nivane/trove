@@ -17,6 +17,7 @@ from typing import Any
 
 from trove.core.config import RetentionConfig
 from trove.core.logging import get_logger
+from trove.services.checkpoint_view import is_forked_checkpoint
 from trove.storage.session_store import SessionStore
 
 logger = get_logger(__name__)
@@ -208,6 +209,14 @@ class MaintenanceService:
         deduplicated from a streaming alist pass (no full checkpoint rows
         materialized), so a thread with N rows is deleted once and counts
         once.
+
+        Forked threads (P5-5c) intentionally have **no** session record —
+        only checkpoints — so "no session" alone is not orphanhood: any
+        thread carrying the fork marker on any row is kept (a continued
+        fork's newer rows are written by the graph without the marker).
+        **口径余量**: fork cleanup itself has no dedicated age knob yet;
+        forks are bounded by ``max_checkpoints_per_thread`` pruning and
+        explicit thread deletion, not by this sweep.
         """
         removed = 0
         try:
@@ -218,10 +227,16 @@ class MaintenanceService:
             # CheckpointTuple objects, thread_id lives in
             # t.config["configurable"]["thread_id"])
             orphan_threads: set[str] = set()
+            fork_threads: set[str] = set()
             async for t in self._ckpt.alist(None):
                 thread_id = t.config["configurable"]["thread_id"]
-                if thread_id not in existing:
+                if thread_id in existing:
+                    continue
+                if is_forked_checkpoint(t.metadata):
+                    fork_threads.add(thread_id)
+                else:
                     orphan_threads.add(thread_id)
+            orphan_threads -= fork_threads
             for thread_id in orphan_threads:
                 try:
                     await self._ckpt.adelete_thread(thread_id)

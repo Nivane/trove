@@ -120,6 +120,38 @@ def test_lifespan_reconcile_failure_does_not_block_startup():
         assert c.get("/v1/health").status_code == 200
 
 
+def test_lifespan_reconciles_stranded_run_records():
+    """A crashed process leaves run_records in ``running``; lifespan closes it."""
+
+    class _FakeRunRecords:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def reconcile_interrupted_runs(self) -> int:
+            self.calls += 1
+            return 1
+
+    records = _FakeRunRecords()
+    components = _components()
+    components["run_records"] = records
+    app = create_app(components, allow_null_auth=True)
+    with TestClient(app) as c:
+        assert c.get("/v1/health").status_code == 200
+        assert records.calls == 1
+
+
+def test_lifespan_run_record_reconcile_failure_does_not_block_startup():
+    class _BrokenRunRecords:
+        async def reconcile_interrupted_runs(self) -> int:
+            raise RuntimeError("disk gone")
+
+    components = _components()
+    components["run_records"] = _BrokenRunRecords()
+    app = create_app(components, allow_null_auth=True)
+    with TestClient(app) as c:
+        assert c.get("/v1/health").status_code == 200
+
+
 def test_lifespan_without_maintenance_is_noop():
     """Shape B: api-test shape (no maintenance/config) -> zero side effects."""
     app = create_app(

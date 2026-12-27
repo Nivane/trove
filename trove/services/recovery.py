@@ -32,6 +32,8 @@ import logging
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from trove.storage.run_record_store import INTERRUPTED_ERROR
+
 logger = logging.getLogger(__name__)
 
 #: Closed action vocabulary (see module docstring).
@@ -171,6 +173,11 @@ def assess_recovery(
             action, reason = "none", "checkpointer_unavailable"
         elif not checkpoint_id:
             action, reason = "none", "no_checkpoint"
+        elif str(header.get("error") or "") == INTERRUPTED_ERROR:
+            # Startup reconciliation closed a stranded ``running`` row into
+            # ``error`` + ``error='interrupted'``; recovery keeps naming the
+            # cause (the process died mid-run) rather than a generic failure.
+            action, reason = "replay_from_checkpoint", "interrupted_running"
         else:
             action, reason = "replay_from_checkpoint", "failed_replayable"
     elif status == "pending_hitl":
