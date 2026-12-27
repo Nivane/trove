@@ -407,6 +407,13 @@ class LLMGateway:
 
         self._check_egress(model)
 
+        # 观测口径与 chat() 对齐:流式调用同样落 run 记录 llm 事件 / token
+        # 累加 / 耗时指标 / langfuse generation / 失败记 llm_error —— 流式曾
+        # 整条绕过这些捕获点,接进答案生成后成本与可观测面会静默缺一段。
+        # mock 分支在建连前就返回,与 chat() 的 mock 路径同款不落记录。
+        metrics_timer = MetricsTimer()
+        started_at = time.monotonic()
+        chunks: list[str] = []
         try:
             async for chunk in self._call_litellm_stream(
                 model=model,
@@ -417,12 +424,30 @@ class LLMGateway:
                 api_base=api_base,
                 metadata=metadata,
             ):
+                chunks.append(chunk)
                 yield chunk
+        except asyncio.CancelledError:
+            record_llm_call(model, "cancelled", metrics_timer.elapsed_s())
+            raise
+        except GeneratorExit:
+            # 消费方提前关闭流(break/aclose):既不是成功也不是失败。
+            record_llm_call(model, "cancelled", metrics_timer.elapsed_s())
+            raise
         except Exception as e:
+            record_llm_call(model, "error", metrics_timer.elapsed_s())
+            _record_failed_generation(model, messages, e, metadata)
             raise LLMError(
                 message=f"LLM streaming failed: {e}",
                 model=model,
             ) from e
+
+        _record_local_call(
+            model, messages, "".join(chunks), metadata,
+            int((time.monotonic() - started_at) * 1000),
+            temperature=temperature,
+        )
+        _record_stream_generation(model, messages, "".join(chunks), metadata)
+        record_llm_call(model, "success", metrics_timer.elapsed_s())
 
     async def embedding(
         self,
@@ -804,6 +829,36 @@ def _record_generation(
             output=output,
             metadata=metadata or {},
             **({"usage_details": usage_details} if usage_details else {}),
+        ):
+            pass
+    except Exception as e:
+        logger.debug("Generation recording failed: %s", e)
+
+
+def _record_stream_generation(
+    model: str,
+    messages: list[dict[str, str]],
+    output: str,
+    metadata: dict[str, Any] | None = None,
+) -> None:
+    """Record a completed streamed call as a Langfuse generation.
+
+    Streams have no final response object to hand to ``_record_generation``;
+    the concatenated chunks are the output. Usage is omitted (streamed
+    providers usually don't report it without extra options — 未测量 ≠ 0,
+    不编造 usage_details)。Silent no-op when Langfuse is disabled.
+    """
+    client = get_client()
+    if client is None:
+        return
+    try:
+        with client.start_as_current_observation(
+            as_type="generation",
+            name="llm",
+            model=model,
+            input={"messages": messages},
+            output={"content": output},
+            metadata=metadata or {},
         ):
             pass
     except Exception as e:
