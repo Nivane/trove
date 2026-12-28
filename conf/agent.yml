@@ -43,6 +43,9 @@ agent:
   insights: true
   # 执行后 LLM 用一句话生成结论摘要,置于回答开头(结论前置)
   conclusion: true
+  # token 流式输出(P6):结论节点流式生成并经 SSE 增量推送;空流/失败降级
+  # 普通 chat() 一次。默认关 —— 关闭时旧路径与事件序列逐字节不变。
+  # token_streaming: false
   # 图表 LLM 判定:让 LLM 决定是否画图 + 图表类型 + 维度/度量列(单次
   # plot_chart 工具调用,失败回退确定性推断)。false = 纯启发式(infer_chart)。
   chart_llm: true

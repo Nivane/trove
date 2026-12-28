@@ -536,6 +536,10 @@ class AgentConfig:
     hitl: bool = False  # 执行前人工确认(LangGraph interrupt; 需 checkpointer)
     insights: bool = False  # 执行后 LLM 基于结果生成洞察
     conclusion: bool = False  # 执行后 LLM 用一句话生成结论摘要(置于回答开头)
+    # token 流式输出(P6):结论节点改用 chat_stream 增量生成并经 run 级通道
+    # 发布分片(供会话层转 answer_delta SSE);空流/失败降级 chat() 一次。
+    # 默认关:关闭时旧 chat() 路径与事件序列逐字节不变。
+    token_streaming: bool = False
     chart_llm: bool = False  # 图表 LLM 判定:是否画图 + 类型 + 维度/度量列(失败回退确定性推断)
     result_cache: bool = False  # 精确问题结果缓存(进程内存;命中直接返回已验证答案,跳过 HITL 确认)
     # 答案级置信度披露(设计 2026-09-30 §6.2):默认开。零成本(纯函数,不调模型、
@@ -1098,6 +1102,7 @@ class ConfigLoader:
             hitl=agent_section.get("hitl", False),
             insights=agent_section.get("insights", False),
             conclusion=agent_section.get("conclusion", False),
+            token_streaming=bool(agent_section.get("token_streaming", False)),
             chart_llm=agent_section.get("chart_llm", False),
             result_cache=agent_section.get("result_cache", False),
             confidence_score=bool(agent_section.get("confidence_score", True)),

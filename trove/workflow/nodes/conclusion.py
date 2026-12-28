@@ -18,6 +18,7 @@ from typing import Any
 
 from trove.core.config import AgentConfig
 from trove.core.logging import get_logger
+from trove.core.run_stream import publish_run_delta
 from trove.llm.gateway import LLMGateway
 from trove.prompts import render
 from trove.prompts.skills import append_skill_block, render_skills
@@ -26,6 +27,43 @@ from trove.workflow.state import WorkflowState
 logger = get_logger(__name__)
 
 MAX_CONCLUSION_ROWS = 20  # 注入给 LLM 的最多数据行(截断避免超长)
+
+
+async def _stream_answer(
+    llm: Any,
+    model: str,
+    messages: list[dict[str, str]],
+    metadata: dict[str, Any],
+    run_id: str,
+) -> str | None:
+    """流式生成结论正文并把增量分片发布到 run 级通道(P6 6b)。
+
+    提示词由调用方 render 后传入(与 ``chat()`` 路径同一份 messages)。
+    返回原始拼接文本;流不可用 / 抛错 / 空流(去空白后为空)返回 None,
+    由调用方降级到 ``llm.chat()`` 一次 —— 降级只有这一次,不重试。
+    """
+    if not callable(getattr(llm, "chat_stream", None)):
+        return None
+    chunks: list[str] = []
+    try:
+        async for chunk in llm.chat_stream(
+            model=model,
+            messages=messages,
+            max_tokens=16000,
+            metadata=metadata,
+        ):
+            if not chunk:
+                continue
+            chunks.append(chunk)
+            if run_id:
+                publish_run_delta(run_id, chunk)
+    except Exception as e:
+        logger.warning("Conclusion streaming failed (%s); falling back to chat()", e)
+        return None
+    raw = "".join(chunks)
+    if not raw.strip():
+        return None
+    return raw
 
 
 def make_conclusion(
@@ -82,26 +120,35 @@ def make_conclusion(
                 rows=rows,
                 rows_note=rows_note,
             )
-            response = await llm.chat(
-                model=model,
-                messages=[
-                    # 原地改,不是插入:这是这条 system 消息的唯一来源。
-                    {"role": "system", "content": append_skill_block(
-                        render("conclusion/system", lang=state.lang),
-                        skills.render_skills("conclusion", **state.skill_ctx())
-                        if skills is not None
-                        else render_skills("conclusion", **state.skill_ctx()),
-                    )},
-                    {"role": "user", "content": user_prompt},
-                ],
-                max_tokens=16000,
-                metadata={
-                    "node": "conclusion",
-                    "session_id": state.session_id,
-                    "run_id": state.run_id,
-                    "question": state.question[:80],
-                },
-            )
+            messages = [
+                # 原地改,不是插入:这是这条 system 消息的唯一来源。
+                {"role": "system", "content": append_skill_block(
+                    render("conclusion/system", lang=state.lang),
+                    skills.render_skills("conclusion", **state.skill_ctx())
+                    if skills is not None
+                    else render_skills("conclusion", **state.skill_ctx()),
+                )},
+                {"role": "user", "content": user_prompt},
+            ]
+            metadata = {
+                "node": "conclusion",
+                "session_id": state.session_id,
+                "run_id": state.run_id,
+                "question": state.question[:80],
+            }
+            response: Any = None
+            if config.token_streaming:
+                response = await _stream_answer(
+                    llm, model, messages, metadata, state.run_id,
+                )
+            if response is None:
+                # 旧路径(开关关闭)与流式降级共用这一次 chat() 调用。
+                response = await llm.chat(
+                    model=model,
+                    messages=messages,
+                    max_tokens=16000,
+                    metadata=metadata,
+                )
             text = (response or "").strip()
             if not text:
                 # 空输出 = 这次尝试失败了,不是「没开启」——记下来(ANS-3)。
