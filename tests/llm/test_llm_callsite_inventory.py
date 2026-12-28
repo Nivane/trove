@@ -109,6 +109,7 @@ CALL_SITES: dict[str, str] = {
     "trove/workflow/nodes/answer.py::make_answer_metadata.answer_metadata#1": "Av",
     "trove/workflow/nodes/attribution.py::make_attribution.attribution#1": "A",
     "trove/workflow/nodes/chart.py::_llm_chart#1": "A",
+    "trove/workflow/nodes/conclusion.py::_stream_answer#1": "Ac",
     "trove/workflow/nodes/conclusion.py::make_conclusion.conclusion#1": "A",
     "trove/workflow/nodes/gen_sql.py::make_generate.generate#1": "Av",
     "trove/workflow/nodes/insights.py::make_insights.insights#1": "A",
