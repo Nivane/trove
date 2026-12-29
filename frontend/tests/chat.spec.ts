@@ -646,4 +646,57 @@ describe('chat store — failure recovery', () => {
 
     expect(mocked.mock.calls[0][0]).toBe('/v1/sessions/s1/resume')
   })
+
+  it('streams answer_delta chunks progressively and lets done replace them', () => {
+    const chat = useChatStore()
+    chat.turns.push({
+      question: 'q',
+      thoughts: [],
+      steps: [],
+      answer: '',
+      summary: null,
+      status: 'streaming',
+    })
+    const t = chat.currentTurn!
+
+    chat.onEvent({ type: 'answer_delta', data: { seq: 1, content: '结论' } })
+    chat.onEvent({ type: 'answer_delta', data: { seq: 2, content: '是 42' } })
+    expect(t.answer).toBe('结论是 42')
+    expect(t.status).toBe('streaming')
+
+    // 序号单调去重:重复/倒序分片不重复追加
+    chat.onEvent({ type: 'answer_delta', data: { seq: 2, content: '是 42' } })
+    expect(t.answer).toBe('结论是 42')
+
+    // 终稿以 done 为准:替换暂定正文而不是重复追加
+    chat.onEvent({
+      type: 'done',
+      data: { content: '结论是 42', summary: { final_response: '结论是 42' } },
+    })
+    expect(t.answer).toBe('结论是 42')
+    expect(t.status).toBe('done')
+    expect(t.streamedAnswer).toBeUndefined()
+    expect(t.lastDeltaSeq).toBeUndefined()
+  })
+
+  it('drops provisional streamed text when the turn errors', () => {
+    const chat = useChatStore()
+    chat.turns.push({
+      question: 'q',
+      thoughts: [],
+      steps: [],
+      answer: '',
+      summary: null,
+      status: 'streaming',
+    })
+    const t = chat.currentTurn!
+
+    chat.onEvent({ type: 'answer_delta', data: { seq: 1, content: '半截' } })
+    expect(t.answer).toBe('半截')
+
+    chat.onEvent({ type: 'error', data: { content: 'boom' } })
+    expect(t.answer).toBe('')
+    expect(t.status).toBe('error')
+    expect(t.streamedAnswer).toBeUndefined()
+  })
 })
