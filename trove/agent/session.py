@@ -27,6 +27,7 @@ from trove.core.types import (
 )
 from trove.core.config import AgentConfig
 from trove.core.logging import get_logger
+from trove.core.run_stream import close_run_channel, open_run_channel
 from trove.storage.session_store import SessionStore
 from trove.storage.task_store import TaskStore
 from trove.llm.gateway import LLMGateway
@@ -1078,6 +1079,19 @@ class SessionManager:
                 + [begin_handler]
             )
 
+            # P6 token 流式输出:打开 run 级增量通道并订阅。结论节点流式生成
+            # 时把分片发布到该通道;主循环同时等「图事件」与「增量」两路,
+            # 增量先到就先吐 answer_delta(不等节点 step 更新)。无发布者
+            # (开关关闭/非流式图)时零事件,旧事件序列逐字节不变。
+            delta_channel = open_run_channel(run_id)
+            delta_queue = delta_channel.subscribe()
+
+            def _answer_delta(ev: Any) -> dict[str, Any]:
+                return {
+                    "type": "answer_delta", "node": "conclusion",
+                    "seq": ev.seq, "content": ev.text,
+                }
+
             async def _produce() -> None:
                 try:
                     # 全量 state dict(见 ask 处注释):pydantic 输入的 None
@@ -1121,10 +1135,46 @@ class SessionManager:
                            "content": format_sql(g_delta["sql"], merged.get("dialect", ""))}
                 pending_gen = None
 
+            event_fut: asyncio.Future | None = None
+            delta_fut: asyncio.Future | None = None
             try:
                 begin_seq = 0
+                event_fut = asyncio.ensure_future(stream_events.get())
+                delta_fut = asyncio.ensure_future(delta_queue.get())
                 while True:
-                    kind, payload = await stream_events.get()
+                    # 同时等图事件与增量分片;就绪后先把 delta 任务取到的元素
+                    # 和队列里其余已发布的增量全部交出,再处理节点事件 ——
+                    # 发布与节点更新可能同 tick,语义上增量仍先于该节点 step
+                    # (端到端也不会丢最后一片)。
+                    wait_set = {f for f in (event_fut, delta_fut) if f is not None}
+                    done, _ = await asyncio.wait(
+                        wait_set, return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    if delta_fut is not None and delta_fut in done:
+                        item = delta_fut.result()
+                        delta_fut = None
+                        if item is not None:
+                            yield _answer_delta(item)
+                    closed = False
+                    while True:
+                        try:
+                            pending_delta = delta_queue.get_nowait()
+                        except asyncio.QueueEmpty:
+                            break
+                        if pending_delta is None:
+                            closed = True
+                            break
+                        yield _answer_delta(pending_delta)
+                    if closed:
+                        if delta_fut is not None and not delta_fut.done():
+                            delta_fut.cancel()
+                        delta_fut = None
+                    elif delta_fut is None and not delta_channel.closed:
+                        delta_fut = asyncio.ensure_future(delta_queue.get())
+                    if event_fut is None or event_fut not in done:
+                        continue
+                    kind, payload = event_fut.result()
+                    event_fut = asyncio.ensure_future(stream_events.get())
                     if kind == "begin":
                         begin_seq += 1
                         yield {"type": "begin", "node": payload, "seq": begin_seq}
@@ -1298,11 +1348,20 @@ class SessionManager:
             finally:
                 if not producer.done():
                     producer.cancel()
+                close_run_channel(run_id)
+                delta_channel.unsubscribe(delta_queue)
+                for fut in (event_fut, delta_fut):
+                    if fut is not None and not fut.done():
+                        fut.cancel()
                 # 等待取消落定:节点里的 adapter interrupt 钩子借此收尾
                 # (客户端 Stop 后数据源上的查询真正停下,不留悬空任务);
                 # 5s 上限防止异常慢的收尾卡住会话关闭。
                 with contextlib.suppress(asyncio.CancelledError, asyncio.TimeoutError):
                     await asyncio.wait_for(producer, timeout=5)
+                for fut in (event_fut, delta_fut):
+                    if fut is not None:
+                        with contextlib.suppress(asyncio.CancelledError):
+                            await fut
         except asyncio.CancelledError:
             self._run_steps.pop(run_id, None)
             self._discard_tokens(run_id)

@@ -76,6 +76,11 @@ export interface Turn {
   /** 历史轮:该轮停在 HITL 待确认(末条书签重建);resume 时随
    *  pendingHitl 回传工作流名。 */
   hitlWorkflow?: string
+  /** 流式生成的暂定正文(P6 `answer_delta`):done 到达时让位给权威终稿,
+   *  错误路径清空 —— 半截文本绝不冒充最终答案。 */
+  streamedAnswer?: string
+  /** 已消费的最后一条增量序号(单调去重,防乱序/重放重复追加)。 */
+  lastDeltaSeq?: number
 }
 
 const SESSION_KEY = 'trove_ui_session'
@@ -422,10 +427,34 @@ export const useChatStore = defineStore('chat', {
           }
           break
         }
+        case 'answer_delta': {
+          // 结论节点流式增量(P6):逐片追加到 answer 即可渐进渲染;
+          // 终稿以 done 为准(done 先剥掉暂定后缀,再走原追加逻辑)。
+          const chunk = String(ev.data.content ?? '')
+          if (!chunk) break
+          const seq = Number(ev.data.seq)
+          if (Number.isFinite(seq) && seq > 0) {
+            if (t.lastDeltaSeq !== undefined && seq <= t.lastDeltaSeq) break
+            t.lastDeltaSeq = seq
+          }
+          t.answer += chunk
+          t.streamedAnswer = (t.streamedAnswer ?? '') + chunk
+          break
+        }
         case 'done': {
           const summary = ev.data.summary as DoneSummary | undefined
           const content = String(ev.data.content ?? '')
           t.live = []
+          // 流式暂定正文让位给权威终稿(同一段文字不重复追加;批内多任务
+          // 只剥本次任务的暂定后缀,先前任务的答案保留)。
+          if (t.streamedAnswer) {
+            t.answer = t.answer.slice(
+              0,
+              Math.max(0, t.answer.length - t.streamedAnswer.length),
+            )
+            t.streamedAnswer = undefined
+            t.lastDeltaSeq = undefined
+          }
           if (summary?.batched) {
             // terminal batched done → finalize the whole turn; the synthesis
             // answer is kept separate (rendered above the per-task answers)
@@ -475,6 +504,15 @@ export const useChatStore = defineStore('chat', {
     _failTurn(message: string, errorInfo?: ErrorInfo) {
       const t = this.currentTurn
       if (t) {
+        // 错误路径不泄漏半截流式正文(暂定文本让位给错误卡)。
+        if (t.streamedAnswer) {
+          t.answer = t.answer.slice(
+            0,
+            Math.max(0, t.answer.length - t.streamedAnswer.length),
+          )
+          t.streamedAnswer = undefined
+          t.lastDeltaSeq = undefined
+        }
         t.error = message
         if (errorInfo) t.errorInfo = errorInfo
         t.status = 'error'
