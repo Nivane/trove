@@ -149,6 +149,46 @@ class TestFormatPrintPayload:
         assert format_print_payload(SUMMARY, [])["refusal"] is None
         json.dumps(payload)  # fully JSON-serializable
 
+    def test_answer_delta_excluded_from_print_events(self):
+        """P6:流式分片是传输层进度,不进 --print events(不重复整段答案)。"""
+        base_events = [
+            {"type": "thought", "node": "start", "content": "Processing..."},
+            {"type": "step", "node": "conclusion", "content": "conclusion"},
+            {"type": "done", "content": "## Answer", "summary": SUMMARY},
+        ]
+        streaming_events = [
+            base_events[0],
+            {"type": "answer_delta", "node": "conclusion", "seq": 1, "content": "结"},
+            {"type": "answer_delta", "node": "conclusion", "seq": 2, "content": "论"},
+            base_events[1],
+            base_events[2],
+        ]
+        payload = format_print_payload(SUMMARY, streaming_events)
+        assert all(e["type"] != "answer_delta" for e in payload["events"])
+        # 开关开与关的 --print 载荷 events 完全一致(流式只影响传输方式)。
+        assert payload == format_print_payload(SUMMARY, base_events)
+
+    def test_error_run_after_partial_delta_leaks_no_partial_text(self):
+        """错误路径不泄漏半截文本:终态 error 时 response 为空,分片也不进载荷。"""
+        error_summary = {
+            **SUMMARY,
+            "final_response": "",
+            "error": "模型不可用",
+            "outcome": "failed",
+        }
+        events = [
+            {"type": "thought", "node": "start", "content": "Processing..."},
+            {"type": "answer_delta", "node": "conclusion", "seq": 1, "content": "半截结论"},
+            {
+                "type": "error", "node": "workflow", "content": "模型不可用",
+                "summary": error_summary,
+            },
+        ]
+        payload = format_print_payload(error_summary, events)
+        assert payload["response"] == ""
+        assert payload["outcome"] == "failed"
+        assert "半截结论" not in json.dumps(payload, ensure_ascii=False)
+
 
 class TestPrintExitCode:
     """退出码只区分「运行崩了」；其余结局由 payload 的 outcome/refusal 表达。"""

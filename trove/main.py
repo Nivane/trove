@@ -632,9 +632,15 @@ def format_print_payload(summary: dict[str, Any], events: list[dict[str, Any]]) 
     Returns:
         JSON-serializable payload.
     """
+    # P6:``answer_delta`` 是渐进渲染用的传输层分片,不是脚本契约的一部分 ——
+    # 权威正文在 ``response`` 与 ``done`` 事件里。收进载荷既会重复整段答案,
+    # 也会在错误路径把半截文本带出(终态 error 时 ``response`` 为空,但分片
+    # 仍在 events 里)。滤掉后 --print 载荷与 ``agent.token_streaming`` 开关
+    # 无关。
     printable_events = [
         {k: v for k, v in event.items() if k in ("type", "node", "content", "row_count")}
         for event in events
+        if event.get("type") != "answer_delta"
     ]
     return {
         "session_id": summary.get("session_id", ""),
