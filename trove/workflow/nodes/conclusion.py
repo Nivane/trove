@@ -22,6 +22,7 @@ from trove.core.run_stream import publish_run_delta
 from trove.llm.gateway import LLMGateway
 from trove.prompts import render
 from trove.prompts.skills import append_skill_block, render_skills
+from trove.workflow.numeric_grounding import check_grounding
 from trove.workflow.state import WorkflowState
 
 logger = get_logger(__name__)
@@ -153,7 +154,7 @@ def make_conclusion(
             if not text:
                 # 空输出 = 这次尝试失败了,不是「没开启」——记下来(ANS-3)。
                 return {"conclusion": "", "conclusion_status": "failed"}
-            return {
+            update: dict[str, Any] = {
                 "conclusion": text,
                 "llm": {
                     "model": model,
@@ -162,6 +163,22 @@ def make_conclusion(
                     "output_preview": (response or "")[:200],
                 },
             }
+            if config.numeric_grounding:
+                # 核对是纯函数(deterministic):证据池取完整结果行(不是只喂
+                # 给 LLM 的前 20 行预览),row_count 用查询真实总数。核对失败
+                # 只丢报告,不影响已生成的结论。
+                try:
+                    update["conclusion_grounding"] = check_grounding(
+                        text,
+                        state.rows,
+                        state.columns,
+                        row_count=state.row_count,
+                    )
+                except Exception as e:
+                    logger.warning(
+                        "Numeric grounding failed (%s); skipping report", e,
+                    )
+            return update
         except Exception as e:
             logger.warning("Conclusion generation failed (%s); skipping", e)
             return {"conclusion": "", "conclusion_status": "failed"}

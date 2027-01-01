@@ -536,6 +536,10 @@ class AgentConfig:
     hitl: bool = False  # 执行前人工确认(LangGraph interrupt; 需 checkpointer)
     insights: bool = False  # 执行后 LLM 基于结果生成洞察
     conclusion: bool = False  # 执行后 LLM 用一句话生成结论摘要(置于回答开头)
+    # 结论数字核对(P7):结论生成后把其中的数字声明与查询结果做确定性核对
+    # (零 LLM 零 I/O),报告落 state.conclusion_grounding。默认关:关闭时
+    # 结论节点返回与旧形状完全一致。
+    numeric_grounding: bool = False
     # token 流式输出(P6):结论节点改用 chat_stream 增量生成并经 run 级通道
     # 发布分片(供会话层转 answer_delta SSE);空流/失败降级 chat() 一次。
     # 默认关:关闭时旧 chat() 路径与事件序列逐字节不变。
