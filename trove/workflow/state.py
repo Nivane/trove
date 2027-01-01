@@ -391,6 +391,12 @@ class WorkflowState(BaseModel):
     # 结论生成状态(conclusion 节点写入):含义同 insights_status(ANS-3)。
     conclusion_status: str = ""
 
+    # 结论数字核对报告(conclusion 节点写入,agent.numeric_grounding 打开时):
+    # 纯函数 check_grounding 的结果(claims/total/matched/unmatched/
+    # unmatched_raw/ignored_year_like)。None = 未开启/无结论/核对失败 ——
+    # 未开启时不写键,旧形状不变;是否展示由输出面决定(P7-7c)。
+    conclusion_grounding: dict[str, Any] | None = None
+
     # 业务级归因计划(query_sketch 产出):{"target_metric", "dimensions",
     # "baseline", "depth", "focus"}。置位后 reflect OK → attribution 节点
     # 多跳下钻(整体Δ → 维度分解 → top 贡献者下钻)。
