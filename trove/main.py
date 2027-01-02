@@ -642,7 +642,7 @@ def format_print_payload(summary: dict[str, Any], events: list[dict[str, Any]]) 
         for event in events
         if event.get("type") != "answer_delta"
     ]
-    return {
+    payload = {
         "session_id": summary.get("session_id", ""),
         # run_id 是脚本接着查回放/运行记录的唯一把手(``GET /v1/runs/{id}``、
         # 管理端 run record)。问题本身调用方已经知道,这个它拿不到 —— 必须带。
@@ -684,6 +684,11 @@ def format_print_payload(summary: dict[str, Any], events: list[dict[str, Any]]) 
         "outcome": summary.get("outcome"),
         "events": printable_events,
     }
+    # 结论数字核对报告(P7):仅在场时写键 —— 未开启核对时旧载荷逐字节不变,
+    # 缺席不补 null(脚本判据是「键在不在」)。
+    if summary.get("conclusion_grounding"):
+        payload["conclusion_grounding"] = summary["conclusion_grounding"]
+    return payload
 
 
 #: --print 的进程退出码只回答「这次运行有没有崩」，不回答「答案是否令人满意」。

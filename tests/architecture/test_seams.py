@@ -158,6 +158,7 @@ FROZEN_SETTINGS: dict[str, tuple[str, str, object]] = {
     "app.hitl": ("hitl", "bool", None),
     "app.insights": ("insights", "bool", None),
     "app.conclusion": ("conclusion", "bool", None),
+    "app.numeric_grounding": ("numeric_grounding", "bool", None),
     "app.result_cache": ("result_cache", "bool", None),
     "app.decompose_llm_judge": ("decompose_llm_judge", "bool", None),
     "retention.max_sessions_per_user": ("retention.max_sessions_per_user", "int", 0),
