@@ -179,6 +179,24 @@ class TestCaptureBasics:
         assert "hitl_plan_artifact" not in json.loads(
             store.writes[-1][0]["finish_json"])
 
+    async def test_finish_keeps_conclusion_grounding_only_when_present(self):
+        """P7-7c:结论数字核对报告进 finish;缺席时不写键(旧形状不变)。"""
+        store = FakeStore()
+        rec = RunRecorder(store)
+        report = {"claims": [], "total": 1, "matched": 0, "unmatched": 1,
+                  "unmatched_raw": ["9999"], "ignored_year_like": 0}
+        rec.capture_run_start("r1")
+        rec.capture_finish("r1", final=_final(conclusion_grounding=report))
+        await rec.drain()
+        finish = json.loads(store.writes[-1][0]["finish_json"])
+        assert finish["conclusion_grounding"] == report
+
+        rec.capture_run_start("r2")
+        rec.capture_finish("r2", final=_final())
+        await rec.drain()
+        assert "conclusion_grounding" not in json.loads(
+            store.writes[-1][0]["finish_json"])
+
     async def test_finish_projection_omits_and_caps_rows(self):
         store = FakeStore()
         rec = RunRecorder(store)

@@ -317,6 +317,39 @@ def _guard_notice(state: WorkflowState) -> str:
     )
 
 
+#: 数字核对提示最多逐条列出的未匹配数字个数（余量以总数兜底）。
+_GROUNDING_NOTICE_CAP = 10
+
+
+def _grounding_notice(state: WorkflowState) -> str:
+    """结论数字核对提示(P7-7c):结论里在查询结果中找不到依据的数字如实可见。
+
+    只报 ``unmatched > 0`` —— 全部有依据(或未开启核对,报告缺席)时返回空串,
+    旧输出逐字节不变。只陈述事实(哪几条数字找不到出处),绝不改写结论原文;
+    列表封顶 ``_GROUNDING_NOTICE_CAP`` 条,余量写总数。
+    """
+    report = state.conclusion_grounding
+    if not isinstance(report, dict):
+        return ""
+    raw = report.get("unmatched_raw") or []
+    if not raw:
+        return ""
+    shown = ", ".join(str(x) for x in raw[:_GROUNDING_NOTICE_CAP])
+    if len(raw) > _GROUNDING_NOTICE_CAP:
+        shown += L(
+            state.lang,
+            f" 等共 {len(raw)} 项",
+            f" (... {len(raw)} total)",
+        )
+    return L(
+        state.lang,
+        f"> ⚠️ **数字核对**：结论中的 {shown} 在查询结果里找不到依据，"
+        "请以结果表为准。\n",
+        f"> ⚠️ **Number check**: {shown} in the conclusion could not be "
+        "traced to the query results; rely on the results table.\n",
+    )
+
+
 def _freshness_line(state: WorkflowState) -> str:
     """数据截止时间(设计 §8.4 / I5 / R5);不复述就返回 ""。
 
@@ -892,6 +925,12 @@ async def output(state: WorkflowState) -> dict[str, Any]:
             "*(Conclusion generation failed; showing the query results "
             "directly.)*\n",
         ))
+
+    # 1b. 数字核对提示 — 紧贴结论:读者读完那句结论,下一眼就知道哪些数字
+    #     在结果里找不到依据(P7)。全部有依据/未开启核对时不出现。
+    grounding = _grounding_notice(state)
+    if grounding:
+        parts.append(grounding)
 
     # 2. Chart — primary visual (ASCII for CLI; web renders ECharts)
     has_ascii_chart = False

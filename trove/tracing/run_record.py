@@ -65,7 +65,7 @@ _FINISH_KEEP = (
     "answer_source", "cached", "sql_confidence", "confidence",
     "confidence_evidence",
     "error", "error_info", "refusal", "hitl_status", "hitl_plan_artifact",
-    "final_response",
+    "conclusion_grounding", "final_response",
     # 运行结局:tracing 里唯一能读出「拒绝/澄清/答复」的区别(header.status
     # 对三者都是 done)。不可裁剪 —— 见 _FINISH_DROP_ORDER。
     "outcome",

@@ -46,6 +46,10 @@ agent:
   # token 流式输出(P6):结论节点流式生成并经 SSE 增量推送;空流/失败降级
   # 普通 chat() 一次。默认关 —— 关闭时旧路径与事件序列逐字节不变。
   # token_streaming: false
+  # 结论数字核对(P7):把结论句里的数字声明与查询结果做确定性核对(零 LLM),
+  # 未匹配数字在答案结论下方如实标注并随 summary 载荷带出。默认关 ——
+  # 关闭时结论节点/输出面/summary 逐字节不变。
+  # numeric_grounding: false
   # 图表 LLM 判定:让 LLM 决定是否画图 + 图表类型 + 维度/度量列(单次
   # plot_chart 工具调用,失败回退确定性推断)。false = 纯启发式(infer_chart)。
   chart_llm: true

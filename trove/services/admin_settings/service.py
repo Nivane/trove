@@ -45,6 +45,7 @@ SETTINGS_SCHEMA: dict[str, tuple[str, str, Any]] = {
     "app.hitl": ("hitl", "bool", None),
     "app.insights": ("insights", "bool", None),
     "app.conclusion": ("conclusion", "bool", None),
+    "app.numeric_grounding": ("numeric_grounding", "bool", None),
     "app.result_cache": ("result_cache", "bool", None),
     "app.decompose_llm_judge": ("decompose_llm_judge", "bool", None),
     # 请求侧完整记录(默认开;false = 不捕获、不建库,下一问生效)

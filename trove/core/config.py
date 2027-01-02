@@ -1107,6 +1107,7 @@ class ConfigLoader:
             insights=agent_section.get("insights", False),
             conclusion=agent_section.get("conclusion", False),
             token_streaming=bool(agent_section.get("token_streaming", False)),
+            numeric_grounding=bool(agent_section.get("numeric_grounding", False)),
             chart_llm=agent_section.get("chart_llm", False),
             result_cache=agent_section.get("result_cache", False),
             confidence_score=bool(agent_section.get("confidence_score", True)),

@@ -2781,6 +2781,10 @@ class SessionManager:
         # 缺席不写键(旧形状逐字节不变,与 object_columns 同款)。
         if final.hitl_plan_artifact:
             summary["hitl_plan_artifact"] = final.hitl_plan_artifact
+        # 结论数字核对报告(P7):只在开启核对且报告在场时写键;缺席旧形状
+        # 逐字节不变(与 object_columns / hitl_plan_artifact 同款)。
+        if final.conclusion_grounding:
+            summary["conclusion_grounding"] = final.conclusion_grounding
         return summary
 
     # ── Result cache (exact-question, in-process) ────────
